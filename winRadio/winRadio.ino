@@ -37,8 +37,8 @@ int batLevel=0;
 
 Audio audio;
 WiFiMulti wifiMulti;
-String ssid = "xxxxxxxxx";    // ################### DONT FORGET EDIT THIS
-String password = "xxxxxxxxxx";
+String ssid = "";
+String password = "";
 
 bool canDraw=0;
 bool deb=0;
@@ -63,16 +63,12 @@ unsigned short light;
 
 int g[14]={0};  //graph
 
-#define ns 6 //number of stations max 9
+#define MAX_STATIONS 8
+#define CONFIG_PATH "/config.txt"
 
-String stations[ns]={
-                "https://discodiamond.radioca.st/autodj",
-                "https://listen.radioking.com/radio/175279/stream/216784",
-                "http://sc6.radiocaroline.net:8040/stream",
-                "https://club-high.rautemusik.fm/;",
-                "http://greece-media.monroe.edu/wgmc.mp3",
-                 "https://audio.radio-banovina.hr:9998/;"
-                 };
+String stations[MAX_STATIONS];
+int stationCount = 0;
+bool configLoaded = false;
 
 
 #define GFX_BL 46
@@ -98,6 +94,133 @@ static esp_err_t es8311_codec_init(void) {
   ESP_RETURN_ON_ERROR(es8311_microphone_config(es_handle, false), TAG, "set es8311 microphone failed");
 
   return ESP_OK;
+}
+
+String readConfigLine(File &file) {
+  String line = file.readStringUntil('\n');
+  if (line.endsWith("\r")) {
+    line.remove(line.length() - 1);
+  }
+  return line;
+}
+
+void stripUtf8Bom(String &line) {
+  if (line.length() >= 3 &&
+      (uint8_t)line[0] == 0xEF &&
+      (uint8_t)line[1] == 0xBB &&
+      (uint8_t)line[2] == 0xBF) {
+    line.remove(0, 3);
+  }
+}
+
+void printSdCardType(uint8_t cardType) {
+  Serial.print("[SD] Card Type: ");
+  if (cardType == CARD_MMC) {
+    Serial.println("MMC");
+  } else if (cardType == CARD_SD) {
+    Serial.println("SDSC");
+  } else if (cardType == CARD_SDHC) {
+    Serial.println("SDHC");
+  } else {
+    Serial.println("UNKNOWN");
+  }
+}
+
+bool mountSdCard() {
+  Serial.println("[SD] Setting SD_MMC pins");
+  if (!SD_MMC.setPins(clk, cmd, d0, d1, d2, d3)) {
+    Serial.println("[SD] Pin change failed!");
+    return false;
+  }
+
+  Serial.println("[SD] Mounting card");
+  if (!SD_MMC.begin()) {
+    Serial.println("[SD] Card mount failed");
+    return false;
+  }
+
+  uint8_t cardType = SD_MMC.cardType();
+  if (cardType == CARD_NONE) {
+    Serial.println("[SD] No SD_MMC card attached");
+    return false;
+  }
+
+  printSdCardType(cardType);
+  Serial.printf("[SD] Card Size: %lluMB\n", SD_MMC.cardSize() / (1024 * 1024));
+  Serial.printf("[SD] Total space: %lluMB\n", SD_MMC.totalBytes() / (1024 * 1024));
+  Serial.printf("[SD] Used space: %lluMB\n", SD_MMC.usedBytes() / (1024 * 1024));
+  return true;
+}
+
+bool loadConfigFromSd() {
+  stationCount = 0;
+  ssid = "";
+  password = "";
+
+  Serial.println("[CFG] Loading SD card configuration");
+  if (!mountSdCard()) {
+    Serial.println("[CFG] SD card initialization failed");
+    return false;
+  }
+
+  Serial.printf("[CFG] Opening %s\n", CONFIG_PATH);
+  File configFile = SD_MMC.open(CONFIG_PATH, FILE_READ);
+  if (!configFile) {
+    Serial.printf("[CFG] Failed to open %s for reading\n", CONFIG_PATH);
+    return false;
+  }
+
+  if (configFile.isDirectory()) {
+    Serial.printf("[CFG] %s is a directory, not a file\n", CONFIG_PATH);
+    configFile.close();
+    return false;
+  }
+
+  Serial.printf("[CFG] File size: %u bytes\n", (unsigned int)configFile.size());
+
+  ssid = readConfigLine(configFile);
+  stripUtf8Bom(ssid);
+  password = readConfigLine(configFile);
+
+  Serial.println("[CFG] Parsed WiFi credentials");
+  Serial.printf("[CFG] SSID: %s\n", ssid.c_str());
+  Serial.printf("[CFG] Password: %s\n", password.c_str());
+
+  int configLine = 3;
+  int ignoredStations = 0;
+  while (configFile.available()) {
+    String stationUrl = readConfigLine(configFile);
+    stationUrl.trim();
+
+    if (stationUrl.length() == 0) {
+      Serial.printf("[CFG] Line %d empty, skipped\n", configLine);
+    } else if (stationCount < MAX_STATIONS) {
+      stations[stationCount] = stationUrl;
+      Serial.printf("[CFG] Station %d: %s\n", stationCount + 1, stations[stationCount].c_str());
+      stationCount++;
+    } else {
+      ignoredStations++;
+      Serial.printf("[CFG] Line %d ignored, station limit is %d\n", configLine, MAX_STATIONS);
+    }
+
+    configLine++;
+  }
+
+  configFile.close();
+  Serial.printf("[CFG] Loaded %d station(s), ignored %d extra station line(s)\n", stationCount, ignoredStations);
+
+  if (ssid.length() == 0) {
+    Serial.println("[CFG] SSID is empty");
+    return false;
+  }
+
+  if (stationCount == 0) {
+    Serial.println("[CFG] No station URLs were loaded");
+    return false;
+  }
+
+  Serial.println("[CFG] Configuration loaded successfully");
+  return true;
 }
 
 
@@ -143,17 +266,37 @@ void setup() {
 
   sprite2.setTextColor(grays[0],TFT_BLACK);
 
+  configLoaded = loadConfigFromSd();
+  if (!configLoaded) {
+    Serial.println("[CFG] Startup will continue without WiFi/audio stream");
+    gfx->setTextColor(RGB565_RED);
+    gfx->println("config.txt error");
+    songPlaying = "SD CONFIG ERROR";
+  }
+
   WiFi.mode(WIFI_STA);
-  wifiMulti.addAP(ssid.c_str(), password.c_str());
-  wifiMulti.run();
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.disconnect(true);
-    wifiMulti.run(); 
+  if (configLoaded) {
+    Serial.println("[WIFI] Adding configured access point");
+    wifiMulti.addAP(ssid.c_str(), password.c_str());
+    wifiMulti.run();
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("[WIFI] First connection attempt failed, retrying");
+      WiFi.disconnect(true);
+      wifiMulti.run();
+    }
+    Serial.printf("[WIFI] Status: %d\n", WiFi.status());
+  } else {
+    Serial.println("[WIFI] Skipped because configuration is not loaded");
   }
 
   audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT, I2S_MCLK);
   audio.setVolume(volume*4); // 0...21
-  audio.connecttohost(stations[0].c_str());
+  if (configLoaded && stationCount > 0) {
+    Serial.printf("[RADIO] Connecting to station 1: %s\n", stations[0].c_str());
+    audio.connecttohost(stations[0].c_str());
+  } else {
+    Serial.println("[RADIO] Audio host connection skipped");
+  }
 }
 
 void draw2()
@@ -218,7 +361,11 @@ gray=grays[16];
        sprite.drawString("WEB",160,2,2);
 
         //station list
-        for(int i=0;i<ns;i++)
+        if(stationCount == 0) {
+        sprite.setTextColor(TFT_RED,TFT_BLACK);
+        sprite.drawString("NO STATIONS",10,26,2);
+        }
+        for(int i=0;i<stationCount;i++)
         {
         if(i==chosen) sprite.setTextColor(TFT_GREEN,TFT_BLACK); else  sprite.setTextColor(TFT_DARKGREEN,TFT_BLACK);
         sprite.drawString(stations[i].substring(0,20),10,26+(i*19),2);
@@ -335,7 +482,7 @@ if (millis() - lastRSSI > 240) {   // every 240 ms
     {connected=true;}
     else
     {connected=false;
-    songPlaying="WIFI NOT CONNECTED";}
+    songPlaying=configLoaded ? "WIFI NOT CONNECTED" : "SD CONFIG ERROR";}
 }
 
 if (millis() - lastSlide > 30) {   // svakih 1 sekundu
@@ -348,10 +495,15 @@ if (millis() - lastSlide > 30) {   // svakih 1 sekundu
   if(deb==0)
       {
         deb=1;
-        chosen++;
-        if(chosen==ns) chosen=0;
-        audio.connecttohost(stations[chosen].c_str());
-        canDraw=1;
+        if(configLoaded && stationCount > 0) {
+          chosen++;
+          if(chosen==stationCount) chosen=0;
+          Serial.printf("[RADIO] Switching to station %d: %s\n", chosen + 1, stations[chosen].c_str());
+          audio.connecttohost(stations[chosen].c_str());
+          canDraw=1;
+        } else {
+          Serial.println("[RADIO] Station switch ignored because configuration is not loaded");
+        }
       }
   }else deb=0;
 
