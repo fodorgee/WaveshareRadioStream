@@ -24,6 +24,7 @@
 #define EXAMPLE_MCLK_MULTIPLE (256)  // If not using 24-bit data width, 256 should be enough
 #define EXAMPLE_MCLK_FREQ_HZ (EXAMPLE_SAMPLE_RATE * EXAMPLE_MCLK_MULTIPLE)
 #define EXAMPLE_VOICE_VOLUME (75)
+#define POWER_BUTTON_PIN 0
 #define STATION_BUTTON_PIN 5
 #define VOLUME_BUTTON_PIN 4
 #define BUTTON_DEBOUNCE_MS 35
@@ -44,6 +45,7 @@ int batLevel=0;
 
 Audio audio;
 WiFiMulti wifiMulti;
+OneButton powerButton(POWER_BUTTON_PIN, true);
 OneButton stationButton(STATION_BUTTON_PIN, true);
 OneButton volumeButton(VOLUME_BUTTON_PIN, true);
 String ssid = "";
@@ -286,15 +288,25 @@ void decreaseVolume() {
   }
 }
 
+void powerOffRadio() {
+    esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0); // probudi se kad gumb opet bude LOW
+    digitalWrite(PA_CTRL, LOW);
+    delay(200);
+    esp_deep_sleep_start();
+}
+
 
 void setup() {
 
   Serial.begin(115200);
   Wire.begin(I2C_SDA, I2C_SCL);
   gpio_hold_dis((gpio_num_t)2);
-  pinMode(0, INPUT_PULLUP); // left na GPIO0
+  pinMode(POWER_BUTTON_PIN, INPUT_PULLUP); // left na GPIO0
   pinMode(STATION_BUTTON_PIN, INPUT_PULLUP); // mid button
   pinMode(VOLUME_BUTTON_PIN, INPUT_PULLUP); // right button
+
+  powerButton.setDebounceMs(BUTTON_DEBOUNCE_MS);
+  powerButton.attachLongPressStop(powerOffRadio);
 
   stationButton.setDebounceMs(BUTTON_DEBOUNCE_MS);
   stationButton.setClickMs(BUTTON_CLICK_MS);
@@ -463,7 +475,7 @@ gray=grays[16];
           sprite.drawString(String(voltage),183,37,1); 
          
          sprite.setTextColor(grays[11],gray); 
-         sprite.drawString("VOLOS PROJECTS 2026",122,200,1); 
+         sprite.drawString("BAMBI PROJECTS 2026",122,200,1); 
 
         //graph
         
@@ -565,13 +577,7 @@ if (millis() - lastSlide > 30) {   // svakih 1 sekundu
 
   stationButton.tick();
   volumeButton.tick();
-  
-    if (digitalRead(0) == LOW) {
-    esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0); // probudi se kad gumb opet bude LOW
-    digitalWrite(PA_CTRL, LOW);
-    delay(200);
-    esp_deep_sleep_start();
-  }
+  powerButton.tick();
 
   vTaskDelay(1);
   audio.loop();
