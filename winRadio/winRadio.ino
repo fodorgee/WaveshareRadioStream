@@ -1,4 +1,5 @@
 #include "Arduino.h"
+#include "OneButton.h"
 #include "WiFiMulti.h"
 #include "Audio.h"
 #include "SD_MMC.h"
@@ -23,6 +24,12 @@
 #define EXAMPLE_MCLK_MULTIPLE (256)  // If not using 24-bit data width, 256 should be enough
 #define EXAMPLE_MCLK_FREQ_HZ (EXAMPLE_SAMPLE_RATE * EXAMPLE_MCLK_MULTIPLE)
 #define EXAMPLE_VOICE_VOLUME (75)
+#define STATION_BUTTON_PIN 5
+#define VOLUME_BUTTON_PIN 4
+#define BUTTON_DEBOUNCE_MS 35
+#define BUTTON_CLICK_MS 300
+#define MIN_VOLUME 1
+#define MAX_VOLUME 5
 
 LGFX_Sprite sprite; 
 LGFX_Sprite sprite2; 
@@ -37,12 +44,12 @@ int batLevel=0;
 
 Audio audio;
 WiFiMulti wifiMulti;
+OneButton stationButton(STATION_BUTTON_PIN, true);
+OneButton volumeButton(VOLUME_BUTTON_PIN, true);
 String ssid = "";
 String password = "";
 
 bool canDraw=0;
-bool deb=0;
-bool deb2=0;
 int rssi=0;
 
 int clk = 16;
@@ -55,7 +62,7 @@ int d3 = 14;
 
 int chosen=0; //current station
 int volume=2;
-String letters[3]={"P","S","V"};
+String letters[3]={"K","A","H"};
 
 unsigned short grays[18];
 unsigned short gray;
@@ -223,6 +230,62 @@ bool loadConfigFromSd() {
   return true;
 }
 
+void connectSelectedStation(const char *action) {
+  if (configLoaded && stationCount > 0) {
+    Serial.printf("[RADIO] %s station %d: %s\n", action, chosen + 1, stations[chosen].c_str());
+    audio.connecttohost(stations[chosen].c_str());
+    canDraw=1;
+  } else {
+    Serial.println("[RADIO] Station change ignored because configuration is not loaded");
+  }
+}
+
+void selectNextStation() {
+  if (!configLoaded || stationCount == 0) {
+    connectSelectedStation("Next");
+    return;
+  }
+
+  chosen++;
+  if (chosen >= stationCount) chosen=0;
+  connectSelectedStation("Next");
+}
+
+void selectPreviousStation() {
+  if (!configLoaded || stationCount == 0) {
+    connectSelectedStation("Previous");
+    return;
+  }
+
+  chosen--;
+  if (chosen < 0) chosen=stationCount - 1;
+  connectSelectedStation("Previous");
+}
+
+void applyVolume() {
+  audio.setVolume(volume*4);
+  Serial.printf("[VOLUME] Level %d, audio volume %d\n", volume, volume*4);
+  canDraw=1;
+}
+
+void increaseVolume() {
+  if (volume < MAX_VOLUME) {
+    volume++;
+    applyVolume();
+  } else {
+    Serial.printf("[VOLUME] Already at maximum level %d\n", MAX_VOLUME);
+  }
+}
+
+void decreaseVolume() {
+  if (volume > MIN_VOLUME) {
+    volume--;
+    applyVolume();
+  } else {
+    Serial.printf("[VOLUME] Already at minimum level %d\n", MIN_VOLUME);
+  }
+}
+
 
 void setup() {
 
@@ -230,8 +293,18 @@ void setup() {
   Wire.begin(I2C_SDA, I2C_SCL);
   gpio_hold_dis((gpio_num_t)2);
   pinMode(0, INPUT_PULLUP); // left na GPIO0
-  pinMode(5, INPUT_PULLUP); // mid button
-  pinMode(4, INPUT_PULLUP); // right button
+  pinMode(STATION_BUTTON_PIN, INPUT_PULLUP); // mid button
+  pinMode(VOLUME_BUTTON_PIN, INPUT_PULLUP); // right button
+
+  stationButton.setDebounceMs(BUTTON_DEBOUNCE_MS);
+  stationButton.setClickMs(BUTTON_CLICK_MS);
+  stationButton.attachClick(selectNextStation);
+  stationButton.attachDoubleClick(selectPreviousStation);
+
+  volumeButton.setDebounceMs(BUTTON_DEBOUNCE_MS);
+  volumeButton.setClickMs(BUTTON_CLICK_MS);
+  volumeButton.attachClick(increaseVolume);
+  volumeButton.attachDoubleClick(decreaseVolume);
 
   // batt enable
   pinMode(2,OUTPUT);
@@ -490,34 +563,8 @@ if (millis() - lastSlide > 30) {   // svakih 1 sekundu
     draw3();
 }
 
-
-  if (digitalRead(5) == LOW) {
-  if(deb==0)
-      {
-        deb=1;
-        if(configLoaded && stationCount > 0) {
-          chosen++;
-          if(chosen==stationCount) chosen=0;
-          Serial.printf("[RADIO] Switching to station %d: %s\n", chosen + 1, stations[chosen].c_str());
-          audio.connecttohost(stations[chosen].c_str());
-          canDraw=1;
-        } else {
-          Serial.println("[RADIO] Station switch ignored because configuration is not loaded");
-        }
-      }
-  }else deb=0;
-
-
-    if (digitalRead(4) == LOW) {
-  if(deb2==0)
-      {
-        deb2=1;
-        volume++;
-        if(volume==6) volume=1;
-        audio.setVolume(volume*4);
-        canDraw=1;
-      }
-  }else deb2=0;
+  stationButton.tick();
+  volumeButton.tick();
   
     if (digitalRead(0) == LOW) {
     esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0); // probudi se kad gumb opet bude LOW
