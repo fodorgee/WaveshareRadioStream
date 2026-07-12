@@ -32,8 +32,9 @@
 #define BUTTON_CLICK_MS 300
 #define MIN_VOLUME 1
 #define MAX_VOLUME 10
-#define DEFAULT_VOLUME 4
-#define AUDIO_VOLUME_STEP 2
+#define DEFAULT_VOLUME 3
+#define MIN_AUDIO_VOLUME 4
+#define MAX_AUDIO_VOLUME 21
 #define VOLUME_PREF_NAMESPACE "winradio"
 #define VOLUME_PREF_KEY "volume"
 
@@ -284,7 +285,20 @@ void normalizeVolume() {
 
 int audioVolumeValue() {
   normalizeVolume();
-  return constrain(volume * AUDIO_VOLUME_STEP, 0, 21);
+  int volumeRange = MAX_VOLUME - MIN_VOLUME;
+  if (volumeRange <= 0) {
+    return MIN_AUDIO_VOLUME;
+  }
+
+  int audioRange = MAX_AUDIO_VOLUME - MIN_AUDIO_VOLUME;
+  int audioVolume = MIN_AUDIO_VOLUME + (((volume - MIN_VOLUME) * audioRange) + (volumeRange / 2)) / volumeRange;
+  return constrain(audioVolume, MIN_AUDIO_VOLUME, MAX_AUDIO_VOLUME);
+}
+
+void applyAudioVolume(const char *reason) {
+  int audioVolume = audioVolumeValue();
+  audio.setVolume(audioVolume);
+  Serial.printf("[VOLUME] %s level %d, audio volume %d\n", reason, volume, audioVolume);
 }
 
 bool saveVolumeSetting() {
@@ -346,9 +360,7 @@ void loadSavedVolumeSetting() {
 }
 
 void applyVolume() {
-  int audioVolume = audioVolumeValue();
-  audio.setVolume(audioVolume);
-  Serial.printf("[VOLUME] Level %d, audio volume %d\n", volume, audioVolume);
+  applyAudioVolume("Set");
   saveVolumeSetting();
   canDraw=1;
 }
@@ -461,12 +473,11 @@ void setup() {
   }
 
   audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT, I2S_MCLK);
-  int startupAudioVolume = audioVolumeValue();
-  audio.setVolume(startupAudioVolume); // 0...21
-  Serial.printf("[VOLUME] Startup level %d, audio volume %d\n", volume, startupAudioVolume);
+  applyAudioVolume("Startup");
   if (configLoaded && stationCount > 0) {
     Serial.printf("[RADIO] Connecting to station 1: %s\n", stations[0].c_str());
     audio.connecttohost(stations[0].c_str());
+    applyAudioVolume("After stream connect");
   } else {
     Serial.println("[RADIO] Audio host connection skipped");
   }
