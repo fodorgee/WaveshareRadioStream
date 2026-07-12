@@ -4,6 +4,7 @@
 #include "Audio.h"
 #include "SD_MMC.h"
 #include "FS.h"
+#include "Preferences.h"
 #include <Arduino_GFX_Library.h>
 #include <LovyanGFX.hpp> 
 #include "es8311.h"
@@ -30,7 +31,11 @@
 #define BUTTON_DEBOUNCE_MS 35
 #define BUTTON_CLICK_MS 300
 #define MIN_VOLUME 1
-#define MAX_VOLUME 5
+#define MAX_VOLUME 10
+#define DEFAULT_VOLUME 4
+#define AUDIO_VOLUME_STEP 2
+#define VOLUME_PREF_NAMESPACE "winradio"
+#define VOLUME_PREF_KEY "volume"
 
 LGFX_Sprite sprite; 
 LGFX_Sprite sprite2; 
@@ -63,7 +68,8 @@ int d3 = 14;
 
 
 int chosen=0; //current station
-int volume=2;
+int volume=DEFAULT_VOLUME;
+int lastSavedVolume=-1;
 String letters[3]={"K","A","H"};
 
 unsigned short grays[18];
@@ -264,9 +270,86 @@ void selectPreviousStation() {
   connectSelectedStation("Previous");
 }
 
+bool isValidVolume(int value) {
+  return value >= MIN_VOLUME && value <= MAX_VOLUME;
+}
+
+void normalizeVolume() {
+  int safeVolume = constrain(volume, MIN_VOLUME, MAX_VOLUME);
+  if (safeVolume != volume) {
+    Serial.printf("[VOLUME] Corrected out-of-range level %d to %d\n", volume, safeVolume);
+    volume = safeVolume;
+  }
+}
+
+int audioVolumeValue() {
+  normalizeVolume();
+  return constrain(volume * AUDIO_VOLUME_STEP, 0, 21);
+}
+
+bool saveVolumeSetting() {
+  normalizeVolume();
+
+  if (volume == lastSavedVolume) {
+    Serial.printf("[NVS] Volume level %d already saved\n", volume);
+    return true;
+  }
+
+  Preferences preferences;
+  if (!preferences.begin(VOLUME_PREF_NAMESPACE, false)) {
+    Serial.println("[NVS] Failed to open preferences for writing");
+    return false;
+  }
+
+  size_t written = preferences.putUChar(VOLUME_PREF_KEY, (uint8_t)volume);
+  preferences.end();
+
+  if (written == 0) {
+    Serial.println("[NVS] Failed to save volume level");
+    return false;
+  }
+
+  lastSavedVolume = volume;
+  Serial.printf("[NVS] Saved volume level %d\n", volume);
+  return true;
+}
+
+void loadSavedVolumeSetting() {
+  volume = DEFAULT_VOLUME;
+  lastSavedVolume = -1;
+
+  Preferences preferences;
+  if (!preferences.begin(VOLUME_PREF_NAMESPACE, true)) {
+    Serial.printf("[NVS] Failed to open preferences, using default volume level %d\n", DEFAULT_VOLUME);
+    return;
+  }
+
+  if (!preferences.isKey(VOLUME_PREF_KEY)) {
+    preferences.end();
+    Serial.printf("[NVS] No saved volume, using default level %d\n", DEFAULT_VOLUME);
+    return;
+  }
+
+  uint8_t savedVolume = preferences.getUChar(VOLUME_PREF_KEY, DEFAULT_VOLUME);
+  preferences.end();
+
+  if (!isValidVolume(savedVolume)) {
+    Serial.printf("[NVS] Ignoring invalid saved volume level %u, using default level %d\n", savedVolume, DEFAULT_VOLUME);
+    volume = DEFAULT_VOLUME;
+    saveVolumeSetting();
+    return;
+  }
+
+  volume = savedVolume;
+  lastSavedVolume = volume;
+  Serial.printf("[NVS] Loaded saved volume level %d\n", volume);
+}
+
 void applyVolume() {
-  audio.setVolume(volume*4);
-  Serial.printf("[VOLUME] Level %d, audio volume %d\n", volume, volume*4);
+  int audioVolume = audioVolumeValue();
+  audio.setVolume(audioVolume);
+  Serial.printf("[VOLUME] Level %d, audio volume %d\n", volume, audioVolume);
+  saveVolumeSetting();
   canDraw=1;
 }
 
@@ -289,6 +372,7 @@ void decreaseVolume() {
 }
 
 void powerOffRadio() {
+    saveVolumeSetting();
     esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0); // probudi se kad gumb opet bude LOW
     digitalWrite(PA_CTRL, LOW);
     delay(200);
@@ -317,6 +401,8 @@ void setup() {
   volumeButton.setClickMs(BUTTON_CLICK_MS);
   volumeButton.attachClick(increaseVolume);
   volumeButton.attachDoubleClick(decreaseVolume);
+
+  loadSavedVolumeSetting();
 
   // batt enable
   pinMode(2,OUTPUT);
@@ -375,7 +461,9 @@ void setup() {
   }
 
   audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT, I2S_MCLK);
-  audio.setVolume(volume*4); // 0...21
+  int startupAudioVolume = audioVolumeValue();
+  audio.setVolume(startupAudioVolume); // 0...21
+  Serial.printf("[VOLUME] Startup level %d, audio volume %d\n", volume, startupAudioVolume);
   if (configLoaded && stationCount > 0) {
     Serial.printf("[RADIO] Connecting to station 1: %s\n", stations[0].c_str());
     audio.connecttohost(stations[0].c_str());
@@ -415,8 +503,10 @@ gray=grays[16];
 
            //volume bar
         sprite.fillRoundRect(160,140,74,3,2,YELLOW);
-        sprite.fillRoundRect(146+(volume*15),137,14,8,2,grays[2]);
-        sprite.fillRoundRect(149+(volume*15),139,8,4,2,grays[10]);
+        int displayVolume = constrain(volume, MIN_VOLUME, MAX_VOLUME);
+        int volumeKnobX = 160 + ((displayVolume - MIN_VOLUME) * 60) / (MAX_VOLUME - MIN_VOLUME);
+        sprite.fillRoundRect(volumeKnobX,137,14,8,2,grays[2]);
+        sprite.fillRoundRect(volumeKnobX+3,139,8,4,2,grays[10]);
 
          //songplaying frame
         sprite.fillRect(4,212,232,18,BLACK);
