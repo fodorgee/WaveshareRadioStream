@@ -37,6 +37,11 @@
 #define MAX_AUDIO_VOLUME 21
 #define VOLUME_PREF_NAMESPACE "winradio"
 #define VOLUME_PREF_KEY "volume"
+#define WIFI_PREF_NAMESPACE "winradio"
+#define WIFI_PASSWORD_PREF_KEY "wifi_pass"
+#define MAX_WIFI_PASSWORD_LENGTH 64
+#define CONFIG_TMP_PATH "/config.tmp"
+#define CONFIG_BAK_PATH "/config.bak"
 
 LGFX_Sprite sprite; 
 LGFX_Sprite sprite2; 
@@ -168,6 +173,200 @@ bool mountSdCard() {
   return true;
 }
 
+bool isValidWifiPassword(const String &wifiPassword) {
+  return wifiPassword.length() >= 1 && wifiPassword.length() <= MAX_WIFI_PASSWORD_LENGTH;
+}
+
+bool loadWifiPasswordFromNvs(String &storedPassword) {
+  storedPassword = "";
+
+  Preferences preferences;
+  if (!preferences.begin(WIFI_PREF_NAMESPACE, true)) {
+    Serial.println("[NVS] Failed to open WiFi preferences for reading");
+    return false;
+  }
+
+  if (!preferences.isKey(WIFI_PASSWORD_PREF_KEY)) {
+    preferences.end();
+    Serial.println("[NVS] No saved WiFi password");
+    return false;
+  }
+
+  storedPassword = preferences.getString(WIFI_PASSWORD_PREF_KEY, "");
+  preferences.end();
+
+  if (!isValidWifiPassword(storedPassword)) {
+    Serial.printf("[NVS] Ignoring invalid saved WiFi password length %u\n", storedPassword.length());
+    storedPassword = "";
+    return false;
+  }
+
+  Serial.printf("[NVS] Loaded WiFi password, length %u\n", storedPassword.length());
+  return true;
+}
+
+bool saveWifiPasswordToNvs(const String &newPassword) {
+  if (!isValidWifiPassword(newPassword)) {
+    Serial.printf("[NVS] Refusing to save invalid WiFi password length %u\n", newPassword.length());
+    return false;
+  }
+
+  Preferences preferences;
+  if (!preferences.begin(WIFI_PREF_NAMESPACE, false)) {
+    Serial.println("[NVS] Failed to open WiFi preferences for writing");
+    return false;
+  }
+
+  size_t written = preferences.putString(WIFI_PASSWORD_PREF_KEY, newPassword);
+  preferences.end();
+
+  if (written == 0) {
+    Serial.println("[NVS] Failed to save WiFi password");
+    return false;
+  }
+
+  String verifiedPassword = "";
+  if (!loadWifiPasswordFromNvs(verifiedPassword) || verifiedPassword != newPassword) {
+    Serial.println("[NVS] WiFi password verification failed after save");
+    return false;
+  }
+
+  Serial.printf("[NVS] Saved WiFi password, length %u\n", newPassword.length());
+  return true;
+}
+
+bool writeConfigLine(File &file, const String &line) {
+  if (line.length() > 0 && file.print(line) != line.length()) {
+    return false;
+  }
+  return file.print('\n') == 1;
+}
+
+bool verifyPasswordLineIsEmpty(const char *path) {
+  File file = SD_MMC.open(path, FILE_READ);
+  if (!file || file.isDirectory()) {
+    if (file) file.close();
+    return false;
+  }
+
+  readConfigLine(file);
+  String passwordLine = readConfigLine(file);
+  file.close();
+
+  return passwordLine.length() == 0;
+}
+
+bool rewriteConfigWithEmptyPasswordLine() {
+  Serial.println("[CFG] Clearing WiFi password line from SD config");
+
+  if (SD_MMC.exists(CONFIG_TMP_PATH) && !SD_MMC.remove(CONFIG_TMP_PATH)) {
+    Serial.printf("[CFG] Failed to remove stale temp file %s\n", CONFIG_TMP_PATH);
+    return false;
+  }
+
+  File source = SD_MMC.open(CONFIG_PATH, FILE_READ);
+  if (!source || source.isDirectory()) {
+    if (source) source.close();
+    Serial.printf("[CFG] Failed to reopen %s for password clearing\n", CONFIG_PATH);
+    return false;
+  }
+
+  File target = SD_MMC.open(CONFIG_TMP_PATH, FILE_WRITE);
+  if (!target) {
+    source.close();
+    Serial.printf("[CFG] Failed to open %s for writing\n", CONFIG_TMP_PATH);
+    return false;
+  }
+
+  bool writeOk = true;
+  int lineNumber = 1;
+  while (source.available()) {
+    String line = readConfigLine(source);
+    if (lineNumber == 2) {
+      line = "";
+    }
+
+    if (!writeConfigLine(target, line)) {
+      writeOk = false;
+      break;
+    }
+    lineNumber++;
+  }
+
+  if (lineNumber == 2 && !writeConfigLine(target, "")) {
+    writeOk = false;
+  }
+
+  target.flush();
+  target.close();
+  source.close();
+
+  if (!writeOk) {
+    Serial.printf("[CFG] Failed while writing %s\n", CONFIG_TMP_PATH);
+    SD_MMC.remove(CONFIG_TMP_PATH);
+    return false;
+  }
+
+  if (!verifyPasswordLineIsEmpty(CONFIG_TMP_PATH)) {
+    Serial.printf("[CFG] Verification failed: %s does not have an empty password line\n", CONFIG_TMP_PATH);
+    SD_MMC.remove(CONFIG_TMP_PATH);
+    return false;
+  }
+
+  if (SD_MMC.exists(CONFIG_BAK_PATH) && !SD_MMC.remove(CONFIG_BAK_PATH)) {
+    Serial.printf("[CFG] Failed to remove stale backup file %s\n", CONFIG_BAK_PATH);
+    SD_MMC.remove(CONFIG_TMP_PATH);
+    return false;
+  }
+
+  if (!SD_MMC.rename(CONFIG_PATH, CONFIG_BAK_PATH)) {
+    Serial.printf("[CFG] Failed to back up %s\n", CONFIG_PATH);
+    SD_MMC.remove(CONFIG_TMP_PATH);
+    return false;
+  }
+
+  if (!SD_MMC.rename(CONFIG_TMP_PATH, CONFIG_PATH)) {
+    Serial.printf("[CFG] Failed to install cleared config file %s\n", CONFIG_PATH);
+    if (SD_MMC.rename(CONFIG_BAK_PATH, CONFIG_PATH)) {
+      Serial.println("[CFG] Restored original config file");
+    } else {
+      Serial.printf("[CFG] CRITICAL: restore failed, backup remains at %s\n", CONFIG_BAK_PATH);
+    }
+    return false;
+  }
+
+  if (SD_MMC.exists(CONFIG_BAK_PATH) && !SD_MMC.remove(CONFIG_BAK_PATH)) {
+    Serial.printf("[CFG] Warning: failed to remove backup %s\n", CONFIG_BAK_PATH);
+  }
+
+  Serial.println("[CFG] SD password line cleared successfully");
+  return true;
+}
+
+bool resolveWifiPassword(const String &sdPassword, bool &clearSdPassword) {
+  clearSdPassword = false;
+  password = "";
+
+  if (sdPassword.length() > 0) {
+    Serial.printf("[CFG] SD WiFi password line is present, length %u\n", sdPassword.length());
+    if (!isValidWifiPassword(sdPassword)) {
+      Serial.printf("[CFG] SD WiFi password length must be 1..%d characters; not using SD password\n", MAX_WIFI_PASSWORD_LENGTH);
+      return loadWifiPasswordFromNvs(password);
+    }
+
+    password = sdPassword;
+    if (saveWifiPasswordToNvs(sdPassword)) {
+      clearSdPassword = true;
+    } else {
+      Serial.println("[CFG] WiFi password was not saved; SD password line will be left untouched");
+    }
+    return true;
+  }
+
+  Serial.println("[CFG] SD WiFi password line is empty; loading password from ESP NVS");
+  return loadWifiPasswordFromNvs(password);
+}
+
 bool loadConfigFromSd() {
   stationCount = 0;
   ssid = "";
@@ -196,11 +395,13 @@ bool loadConfigFromSd() {
 
   ssid = readConfigLine(configFile);
   stripUtf8Bom(ssid);
-  password = readConfigLine(configFile);
+  String sdPassword = readConfigLine(configFile);
+  bool clearSdPassword = false;
+  bool passwordAvailable = resolveWifiPassword(sdPassword, clearSdPassword);
 
   Serial.println("[CFG] Parsed WiFi credentials");
   Serial.printf("[CFG] SSID: %s\n", ssid.c_str());
-  Serial.printf("[CFG] Password: %s\n", password.c_str());
+  Serial.printf("[CFG] Password available: %s\n", passwordAvailable ? "yes" : "no");
 
   int configLine = 3;
   int ignoredStations = 0;
@@ -223,10 +424,20 @@ bool loadConfigFromSd() {
   }
 
   configFile.close();
+
+  if (clearSdPassword && !rewriteConfigWithEmptyPasswordLine()) {
+    Serial.println("[CFG] Password remains on SD because clearing failed");
+  }
+
   Serial.printf("[CFG] Loaded %d station(s), ignored %d extra station line(s)\n", stationCount, ignoredStations);
 
   if (ssid.length() == 0) {
     Serial.println("[CFG] SSID is empty");
+    return false;
+  }
+
+  if (!passwordAvailable) {
+    Serial.println("[CFG] WiFi password is not available");
     return false;
   }
 
