@@ -25,11 +25,14 @@
 #define EXAMPLE_MCLK_MULTIPLE (256)  // If not using 24-bit data width, 256 should be enough
 #define EXAMPLE_MCLK_FREQ_HZ (EXAMPLE_SAMPLE_RATE * EXAMPLE_MCLK_MULTIPLE)
 #define EXAMPLE_VOICE_VOLUME (75)
-#define POWER_BUTTON_PIN 0
-#define STATION_BUTTON_PIN 5
+#define POWER_BUTTON_PIN 5
+#define STATION_BUTTON_PIN 0
 #define VOLUME_BUTTON_PIN 4
+#define BAT_EN_PIN 2
 #define BUTTON_DEBOUNCE_MS 35
 #define BUTTON_CLICK_MS 300
+#define POWER_RELEASE_POLL_MS 10
+#define POWER_RELEASE_LOG_MS 1000
 #define MIN_VOLUME 1
 #define MAX_VOLUME 10
 #define DEFAULT_VOLUME 3
@@ -64,6 +67,7 @@ String password = "";
 
 bool canDraw=0;
 int rssi=0;
+bool shutdownInProgress = false;
 
 int clk = 16;
 int cmd = 15;
@@ -76,7 +80,7 @@ int d3 = 14;
 int chosen=0; //current station
 int volume=DEFAULT_VOLUME;
 int lastSavedVolume=-1;
-String letters[3]={"K","A","H"};
+String letters[3]={"A","K","H"};
 
 unsigned short grays[18];
 unsigned short gray;
@@ -96,6 +100,40 @@ bool configLoaded = false;
 Arduino_DataBus* bus = new Arduino_ESP32SPI(45 /* DC */, 21 /* CS */, 38 /* SCK */, 39 /* MOSI */, -1 /* MISO */);
 Arduino_GFX* gfx = new Arduino_ST7789(
 bus, 40 /* RST */, 0 /* rotation */, true, 240, 240);                
+
+void holdBatteryPowerOn() {
+  gpio_hold_dis((gpio_num_t)BAT_EN_PIN);
+  pinMode(BAT_EN_PIN, OUTPUT);
+  digitalWrite(BAT_EN_PIN, HIGH);
+  gpio_hold_en((gpio_num_t)BAT_EN_PIN);
+}
+
+void releaseBatteryPower() {
+  gpio_hold_dis((gpio_num_t)BAT_EN_PIN);
+  pinMode(BAT_EN_PIN, OUTPUT);
+  digitalWrite(BAT_EN_PIN, LOW);
+}
+
+void waitForPowerButtonRelease() {
+  if (digitalRead(POWER_BUTTON_PIN) != LOW) {
+    return;
+  }
+
+  Serial.println("[PWR] Waiting for PWR button release before enabling wake");
+  uint32_t lastLog = millis();
+
+  while (digitalRead(POWER_BUTTON_PIN) == LOW) {
+    uint32_t now = millis();
+    if (now - lastLog >= POWER_RELEASE_LOG_MS) {
+      Serial.println("[PWR] Still waiting for PWR button release");
+      lastLog = now;
+    }
+    delay(POWER_RELEASE_POLL_MS);
+  }
+
+  delay(BUTTON_DEBOUNCE_MS);
+  Serial.println("[PWR] PWR button released");
+}
 
 static esp_err_t es8311_codec_init(void) {
 
@@ -595,9 +633,20 @@ void decreaseVolume() {
 }
 
 void powerOffRadio() {
+    if (shutdownInProgress) {
+      Serial.println("[PWR] Shutdown already in progress");
+      return;
+    }
+
+    shutdownInProgress = true;
+    Serial.println("[PWR] Long press detected, shutting down");
     saveVolumeSetting();
-    esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0); // probudi se kad gumb opet bude LOW
     digitalWrite(PA_CTRL, LOW);
+    analogWrite(GFX_BL, 0);
+    waitForPowerButtonRelease();
+    esp_sleep_enable_ext0_wakeup(GPIO_NUM_5, 0); // fallback wake source while externally powered
+    Serial.println("[PWR] GPIO5 wake armed, releasing battery hold");
+    releaseBatteryPower();
     delay(200);
     esp_deep_sleep_start();
 }
@@ -605,15 +654,16 @@ void powerOffRadio() {
 
 void setup() {
 
+  holdBatteryPowerOn();
   Serial.begin(115200);
+  Serial.printf("[PWR] Battery hold enabled on GPIO%d\n", BAT_EN_PIN);
   Wire.begin(I2C_SDA, I2C_SCL);
-  gpio_hold_dis((gpio_num_t)2);
-  pinMode(POWER_BUTTON_PIN, INPUT_PULLUP); // left na GPIO0
-  pinMode(STATION_BUTTON_PIN, INPUT_PULLUP); // mid button
+  pinMode(POWER_BUTTON_PIN, INPUT_PULLUP); // PWR button / KEY_PWR on GPIO5
+  pinMode(STATION_BUTTON_PIN, INPUT_PULLUP); // BOOT / KEY_MINUS on GPIO0
   pinMode(VOLUME_BUTTON_PIN, INPUT_PULLUP); // right button
 
   powerButton.setDebounceMs(BUTTON_DEBOUNCE_MS);
-  powerButton.attachLongPressStop(powerOffRadio);
+  powerButton.attachLongPressStart(powerOffRadio);
 
   stationButton.setDebounceMs(BUTTON_DEBOUNCE_MS);
   stationButton.setClickMs(BUTTON_CLICK_MS);
@@ -627,14 +677,9 @@ void setup() {
 
   loadSavedVolumeSetting();
 
-  // batt enable
-  pinMode(2,OUTPUT);
-  digitalWrite(2,HIGH);
-
   pinMode(PA_CTRL, OUTPUT);
   digitalWrite(PA_CTRL, HIGH);
   es8311_codec_init();
-  gpio_hold_en((gpio_num_t)2);
 
   gfx->begin();
   gfx->fillScreen(RGB565_BLACK);
