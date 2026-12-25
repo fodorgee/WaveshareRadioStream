@@ -11,6 +11,20 @@
 #include "esp_check.h"
 #include "Wire.h"
 #include "NotoSansBold15.h"
+#include "ConfigManager.h"
+#include "Diagnostics.h"
+#include "UsbStorage.h"
+#include <USB.h>
+#include <USBMSC.h>
+#include <esp_heap_caps.h>
+#include <WiFiClientSecure.h>
+
+// Route this sketch's diagnostics to the TinyUSB CDC interface.
+USBCDC USBSerial;
+#ifdef Serial
+#undef Serial
+#endif
+#define Serial USBSerial
 
 #define PA_CTRL 7
 #define I2S_MCLK 8
@@ -40,11 +54,6 @@
 #define MAX_AUDIO_VOLUME 21
 #define VOLUME_PREF_NAMESPACE "winradio"
 #define VOLUME_PREF_KEY "volume"
-#define WIFI_PREF_NAMESPACE "winradio"
-#define WIFI_PASSWORD_PREF_KEY "wifi_pass"
-#define MAX_WIFI_PASSWORD_LENGTH 64
-#define CONFIG_TMP_PATH "/config.tmp"
-#define CONFIG_BAK_PATH "/config.bak"
 
 LGFX_Sprite sprite; 
 LGFX_Sprite sprite2; 
@@ -87,9 +96,6 @@ unsigned short gray;
 unsigned short light;
 
 int g[14]={0};  //graph
-
-#define MAX_STATIONS 8
-#define CONFIG_PATH "/config.txt"
 
 String stations[MAX_STATIONS];
 int stationCount = 0;
@@ -155,343 +161,103 @@ static esp_err_t es8311_codec_init(void) {
   return ESP_OK;
 }
 
-String readConfigLine(File &file) {
-  String line = file.readStringUntil('\n');
-  if (line.endsWith("\r")) {
-    line.remove(line.length() - 1);
-  }
-  return line;
+void printHeapDiagnostics(const char *stage) {
+  Serial.printf("\n[HEAP] %s\n", stage);
+
+  Serial.printf(
+    "[HEAP] Total free: %u bytes\n",
+    ESP.getFreeHeap()
+  );
+
+  Serial.printf(
+    "[HEAP] Internal free: %u bytes\n",
+    heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+  );
+
+  Serial.printf(
+    "[HEAP] Largest internal block: %u bytes\n",
+    heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+  );
+
+  Serial.printf(
+    "[HEAP] Minimum free: %u bytes\n",
+    ESP.getMinFreeHeap()
+  );
+
+  Serial.printf("[HEAP] PSRAM detected: %s\n", psramFound() ? "yes" : "no");
+  Serial.printf("[HEAP] PSRAM free: %u bytes\n", ESP.getFreePsram());
+  Serial.printf(
+    "[HEAP] Largest PSRAM block: %u bytes\n",
+    heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+  );
 }
 
-void stripUtf8Bom(String &line) {
-  if (line.length() >= 3 &&
-      (uint8_t)line[0] == 0xEF &&
-      (uint8_t)line[1] == 0xBB &&
-      (uint8_t)line[2] == 0xBF) {
-    line.remove(0, 3);
-  }
-}
-
-void printSdCardType(uint8_t cardType) {
-  Serial.print("[SD] Card Type: ");
-  if (cardType == CARD_MMC) {
-    Serial.println("MMC");
-  } else if (cardType == CARD_SD) {
-    Serial.println("SDSC");
-  } else if (cardType == CARD_SDHC) {
-    Serial.println("SDHC");
-  } else {
-    Serial.println("UNKNOWN");
-  }
-}
-
-bool mountSdCard() {
-  Serial.println("[SD] Setting SD_MMC pins");
-  if (!SD_MMC.setPins(clk, cmd, d0, d1, d2, d3)) {
-    Serial.println("[SD] Pin change failed!");
-    return false;
+// Diagnostic-only HTTPS probe. This runs only after the audio library reports
+// that an HTTPS connection failed. It separates DNS/TCP reachability from TLS
+// handshake failures and prints the ESP-TLS error returned by Arduino-ESP32.
+void diagnoseHttpsConnection(const char *url) {
+  if (url == nullptr || strncmp(url, "https://", 8) != 0) {
+    return;
   }
 
-  Serial.println("[SD] Mounting card");
-  if (!SD_MMC.begin()) {
-    Serial.println("[SD] Card mount failed");
-    return false;
+  String authority = String(url + 8);
+  int pathStart = authority.indexOf('/');
+  if (pathStart >= 0) {
+    authority.remove(pathStart);
   }
 
-  uint8_t cardType = SD_MMC.cardType();
-  if (cardType == CARD_NONE) {
-    Serial.println("[SD] No SD_MMC card attached");
-    return false;
+  uint16_t port = 443;
+  int portSeparator = authority.lastIndexOf(':');
+  if (portSeparator >= 0) {
+    port = (uint16_t)authority.substring(portSeparator + 1).toInt();
+    authority.remove(portSeparator);
   }
 
-  printSdCardType(cardType);
-  Serial.printf("[SD] Card Size: %lluMB\n", SD_MMC.cardSize() / (1024 * 1024));
-  Serial.printf("[SD] Total space: %lluMB\n", SD_MMC.totalBytes() / (1024 * 1024));
-  Serial.printf("[SD] Used space: %lluMB\n", SD_MMC.usedBytes() / (1024 * 1024));
-  return true;
-}
+  const String host = authority;
+  Serial.printf("\n[TLS-PROBE] Testing %s:%u\n", host.c_str(), port);
 
-bool isValidWifiPassword(const String &wifiPassword) {
-  return wifiPassword.length() >= 1 && wifiPassword.length() <= MAX_WIFI_PASSWORD_LENGTH;
-}
-
-bool loadWifiPasswordFromNvs(String &storedPassword) {
-  storedPassword = "";
-
-  Preferences preferences;
-  if (!preferences.begin(WIFI_PREF_NAMESPACE, true)) {
-    Serial.println("[NVS] Failed to open WiFi preferences for reading");
-    return false;
+  IPAddress resolvedAddress;
+  int dnsResult = WiFi.hostByName(host.c_str(), resolvedAddress);
+  Serial.printf("[TLS-PROBE] DNS result: %d", dnsResult);
+  if (dnsResult == 1) {
+    Serial.printf(" (%s)", resolvedAddress.toString().c_str());
   }
+  Serial.println();
 
-  if (!preferences.isKey(WIFI_PASSWORD_PREF_KEY)) {
-    preferences.end();
-    Serial.println("[NVS] No saved WiFi password");
-    return false;
-  }
+  WiFiClient tcpProbe;
+  uint32_t tcpStart = millis();
+  bool tcpConnected = tcpProbe.connect(host.c_str(), port, 8000);
+  Serial.printf("[TLS-PROBE] Plain TCP: %s (%lu ms)\n",
+                tcpConnected ? "CONNECTED" : "FAILED",
+                (unsigned long)(millis() - tcpStart));
+  tcpProbe.stop();
 
-  storedPassword = preferences.getString(WIFI_PASSWORD_PREF_KEY, "");
-  preferences.end();
+  WiFiClientSecure tlsProbe;
+  tlsProbe.setInsecure();
+  tlsProbe.setHandshakeTimeout(20); // API value is seconds
+  uint32_t tlsStart = millis();
+  bool tlsConnected = tlsProbe.connect(host.c_str(), port, 15000);
+  char tlsError[160] = {0};
+  int tlsErrorCode = tlsProbe.lastError(tlsError, sizeof(tlsError));
 
-  if (!isValidWifiPassword(storedPassword)) {
-    Serial.printf("[NVS] Ignoring invalid saved WiFi password length %u\n", storedPassword.length());
-    storedPassword = "";
-    return false;
-  }
-
-  Serial.printf("[NVS] Loaded WiFi password, length %u\n", storedPassword.length());
-  return true;
-}
-
-bool saveWifiPasswordToNvs(const String &newPassword) {
-  if (!isValidWifiPassword(newPassword)) {
-    Serial.printf("[NVS] Refusing to save invalid WiFi password length %u\n", newPassword.length());
-    return false;
-  }
-
-  Preferences preferences;
-  if (!preferences.begin(WIFI_PREF_NAMESPACE, false)) {
-    Serial.println("[NVS] Failed to open WiFi preferences for writing");
-    return false;
-  }
-
-  size_t written = preferences.putString(WIFI_PASSWORD_PREF_KEY, newPassword);
-  preferences.end();
-
-  if (written == 0) {
-    Serial.println("[NVS] Failed to save WiFi password");
-    return false;
-  }
-
-  String verifiedPassword = "";
-  if (!loadWifiPasswordFromNvs(verifiedPassword) || verifiedPassword != newPassword) {
-    Serial.println("[NVS] WiFi password verification failed after save");
-    return false;
-  }
-
-  Serial.printf("[NVS] Saved WiFi password, length %u\n", newPassword.length());
-  return true;
-}
-
-bool writeConfigLine(File &file, const String &line) {
-  if (line.length() > 0 && file.print(line) != line.length()) {
-    return false;
-  }
-  return file.print('\n') == 1;
-}
-
-bool verifyPasswordLineIsEmpty(const char *path) {
-  File file = SD_MMC.open(path, FILE_READ);
-  if (!file || file.isDirectory()) {
-    if (file) file.close();
-    return false;
-  }
-
-  readConfigLine(file);
-  String passwordLine = readConfigLine(file);
-  file.close();
-
-  return passwordLine.length() == 0;
-}
-
-bool rewriteConfigWithEmptyPasswordLine() {
-  Serial.println("[CFG] Clearing WiFi password line from SD config");
-
-  if (SD_MMC.exists(CONFIG_TMP_PATH) && !SD_MMC.remove(CONFIG_TMP_PATH)) {
-    Serial.printf("[CFG] Failed to remove stale temp file %s\n", CONFIG_TMP_PATH);
-    return false;
-  }
-
-  File source = SD_MMC.open(CONFIG_PATH, FILE_READ);
-  if (!source || source.isDirectory()) {
-    if (source) source.close();
-    Serial.printf("[CFG] Failed to reopen %s for password clearing\n", CONFIG_PATH);
-    return false;
-  }
-
-  File target = SD_MMC.open(CONFIG_TMP_PATH, FILE_WRITE);
-  if (!target) {
-    source.close();
-    Serial.printf("[CFG] Failed to open %s for writing\n", CONFIG_TMP_PATH);
-    return false;
-  }
-
-  bool writeOk = true;
-  int lineNumber = 1;
-  while (source.available()) {
-    String line = readConfigLine(source);
-    if (lineNumber == 2) {
-      line = "";
-    }
-
-    if (!writeConfigLine(target, line)) {
-      writeOk = false;
-      break;
-    }
-    lineNumber++;
-  }
-
-  if (lineNumber == 2 && !writeConfigLine(target, "")) {
-    writeOk = false;
-  }
-
-  target.flush();
-  target.close();
-  source.close();
-
-  if (!writeOk) {
-    Serial.printf("[CFG] Failed while writing %s\n", CONFIG_TMP_PATH);
-    SD_MMC.remove(CONFIG_TMP_PATH);
-    return false;
-  }
-
-  if (!verifyPasswordLineIsEmpty(CONFIG_TMP_PATH)) {
-    Serial.printf("[CFG] Verification failed: %s does not have an empty password line\n", CONFIG_TMP_PATH);
-    SD_MMC.remove(CONFIG_TMP_PATH);
-    return false;
-  }
-
-  if (SD_MMC.exists(CONFIG_BAK_PATH) && !SD_MMC.remove(CONFIG_BAK_PATH)) {
-    Serial.printf("[CFG] Failed to remove stale backup file %s\n", CONFIG_BAK_PATH);
-    SD_MMC.remove(CONFIG_TMP_PATH);
-    return false;
-  }
-
-  if (!SD_MMC.rename(CONFIG_PATH, CONFIG_BAK_PATH)) {
-    Serial.printf("[CFG] Failed to back up %s\n", CONFIG_PATH);
-    SD_MMC.remove(CONFIG_TMP_PATH);
-    return false;
-  }
-
-  if (!SD_MMC.rename(CONFIG_TMP_PATH, CONFIG_PATH)) {
-    Serial.printf("[CFG] Failed to install cleared config file %s\n", CONFIG_PATH);
-    if (SD_MMC.rename(CONFIG_BAK_PATH, CONFIG_PATH)) {
-      Serial.println("[CFG] Restored original config file");
-    } else {
-      Serial.printf("[CFG] CRITICAL: restore failed, backup remains at %s\n", CONFIG_BAK_PATH);
-    }
-    return false;
-  }
-
-  if (SD_MMC.exists(CONFIG_BAK_PATH) && !SD_MMC.remove(CONFIG_BAK_PATH)) {
-    Serial.printf("[CFG] Warning: failed to remove backup %s\n", CONFIG_BAK_PATH);
-  }
-
-  Serial.println("[CFG] SD password line cleared successfully");
-  return true;
-}
-
-bool resolveWifiPassword(const String &sdPassword, bool &clearSdPassword) {
-  clearSdPassword = false;
-  password = "";
-
-  if (sdPassword.length() > 0) {
-    Serial.printf("[CFG] SD WiFi password line is present, length %u\n", sdPassword.length());
-    if (!isValidWifiPassword(sdPassword)) {
-      Serial.printf("[CFG] SD WiFi password length must be 1..%d characters; not using SD password\n", MAX_WIFI_PASSWORD_LENGTH);
-      return loadWifiPasswordFromNvs(password);
-    }
-
-    password = sdPassword;
-    if (saveWifiPasswordToNvs(sdPassword)) {
-      clearSdPassword = true;
-    } else {
-      Serial.println("[CFG] WiFi password was not saved; SD password line will be left untouched");
-    }
-    return true;
-  }
-
-  Serial.println("[CFG] SD WiFi password line is empty; loading password from ESP NVS");
-  return loadWifiPasswordFromNvs(password);
-}
-
-bool loadConfigFromSd() {
-  stationCount = 0;
-  ssid = "";
-  password = "";
-
-  Serial.println("[CFG] Loading SD card configuration");
-  if (!mountSdCard()) {
-    Serial.println("[CFG] SD card initialization failed");
-    return false;
-  }
-
-  Serial.printf("[CFG] Opening %s\n", CONFIG_PATH);
-  File configFile = SD_MMC.open(CONFIG_PATH, FILE_READ);
-  if (!configFile) {
-    Serial.printf("[CFG] Failed to open %s for reading\n", CONFIG_PATH);
-    return false;
-  }
-
-  if (configFile.isDirectory()) {
-    Serial.printf("[CFG] %s is a directory, not a file\n", CONFIG_PATH);
-    configFile.close();
-    return false;
-  }
-
-  Serial.printf("[CFG] File size: %u bytes\n", (unsigned int)configFile.size());
-
-  ssid = readConfigLine(configFile);
-  stripUtf8Bom(ssid);
-  String sdPassword = readConfigLine(configFile);
-  bool clearSdPassword = false;
-  bool passwordAvailable = resolveWifiPassword(sdPassword, clearSdPassword);
-
-  Serial.println("[CFG] Parsed WiFi credentials");
-  Serial.printf("[CFG] SSID: %s\n", ssid.c_str());
-  Serial.printf("[CFG] Password available: %s\n", passwordAvailable ? "yes" : "no");
-
-  int configLine = 3;
-  int ignoredStations = 0;
-  while (configFile.available()) {
-    String stationUrl = readConfigLine(configFile);
-    stationUrl.trim();
-
-    if (stationUrl.length() == 0) {
-      Serial.printf("[CFG] Line %d empty, skipped\n", configLine);
-    } else if (stationCount < MAX_STATIONS) {
-      stations[stationCount] = stationUrl;
-      Serial.printf("[CFG] Station %d: %s\n", stationCount + 1, stations[stationCount].c_str());
-      stationCount++;
-    } else {
-      ignoredStations++;
-      Serial.printf("[CFG] Line %d ignored, station limit is %d\n", configLine, MAX_STATIONS);
-    }
-
-    configLine++;
-  }
-
-  configFile.close();
-
-  if (clearSdPassword && !rewriteConfigWithEmptyPasswordLine()) {
-    Serial.println("[CFG] Password remains on SD because clearing failed");
-  }
-
-  Serial.printf("[CFG] Loaded %d station(s), ignored %d extra station line(s)\n", stationCount, ignoredStations);
-
-  if (ssid.length() == 0) {
-    Serial.println("[CFG] SSID is empty");
-    return false;
-  }
-
-  if (!passwordAvailable) {
-    Serial.println("[CFG] WiFi password is not available");
-    return false;
-  }
-
-  if (stationCount == 0) {
-    Serial.println("[CFG] No station URLs were loaded");
-    return false;
-  }
-
-  Serial.println("[CFG] Configuration loaded successfully");
-  return true;
+  Serial.printf("[TLS-PROBE] TLS handshake: %s (%lu ms)\n",
+                tlsConnected ? "CONNECTED" : "FAILED",
+                (unsigned long)(millis() - tlsStart));
+  Serial.printf("[TLS-PROBE] TLS error code: %d; detail: %s\n",
+                tlsErrorCode, tlsError[0] ? tlsError : "(no error text)");
+  tlsProbe.stop();
+  Serial.println("[TLS-PROBE] End\n");
 }
 
 void connectSelectedStation(const char *action) {
   if (configLoaded && stationCount > 0) {
     Serial.printf("[RADIO] %s station %d: %s\n", action, chosen + 1, stations[chosen].c_str());
-    audio.connecttohost(stations[chosen].c_str());
+    printHeapDiagnostics("Before audio.connecttohost");
+    bool audioConnected = audio.connecttohost(stations[chosen].c_str());
+    printHeapDiagnostics("After audio.connecttohost");
+    if (!audioConnected) {
+      diagnoseHttpsConnection(stations[chosen].c_str());
+    }
     canDraw=1;
   } else {
     Serial.println("[RADIO] Station change ignored because configuration is not loaded");
@@ -655,7 +421,6 @@ void powerOffRadio() {
 void setup() {
 
   holdBatteryPowerOn();
-  Serial.begin(115200);
   Serial.printf("[PWR] Battery hold enabled on GPIO%d\n", BAT_EN_PIN);
   Wire.begin(I2C_SDA, I2C_SCL);
   pinMode(POWER_BUTTON_PIN, INPUT_PULLUP); // PWR button / KEY_PWR on GPIO5
@@ -692,8 +457,10 @@ void setup() {
   gfx->println("connecting to WI-FI");
 
   sprite.setColorDepth(16);     // RGB565
-  sprite.createSprite(240, 240); 
-  sprite2.createSprite(230, 16); 
+  sprite.setPsram(true);  // move the gfx stuff to PSRAM
+  sprite.createSprite(240, 240);
+  sprite2.setPsram(true);  // move the gfx stuff to PSRAM
+  sprite2.createSprite(230, 16);
   
   sprite.loadFont(NotoSansBold15);
 
@@ -705,13 +472,31 @@ void setup() {
 
   sprite2.setTextColor(grays[0],TFT_BLACK);
 
-  configLoaded = loadConfigFromSd();
-  if (!configLoaded) {
+  RadioConfig bootConfig;
+  configLoaded = ConfigManager::loadAtBoot(bootConfig, clk, cmd, d0, d1, d2, d3);
+  if (configLoaded) {
+    ssid = bootConfig.ssid;
+    password = bootConfig.password;
+    stationCount = bootConfig.stationCount;
+    for (int i = 0; i < MAX_STATIONS; ++i) {
+      if (i < stationCount) stations[i] = bootConfig.stations[i];
+      else stations[i] = "";
+    }
+    Serial.printf("[CFG] Loaded INI configuration: %u station(s)\n", stationCount);
+  } else {
     Serial.println("[CFG] Startup will continue without WiFi/audio stream");
     gfx->setTextColor(RGB565_RED);
     gfx->println("config.txt error");
-    songPlaying = "SD CONFIG ERROR";
+    songPlaying = "CONFIG ERROR";
   }
+
+  // Configuration is now resident in RAM and FFat is unmounted. The host may
+  // own the internal volume from this point onward; runtime never rereads it.
+  printHeapDiagnostics("Immediately before UsbStorage::begin");
+  const bool usbMscReady = UsbStorage::begin();
+  printHeapDiagnostics("Immediately after UsbStorage::begin");
+  delay(1000);
+  Serial.printf("[USB] CDC started; persistent FFat MSC: %s\n", usbMscReady ? "ready" : "unavailable");
 
   WiFi.mode(WIFI_STA);
   if (configLoaded) {
@@ -732,11 +517,17 @@ void setup() {
   applyAudioVolume("Startup");
   if (configLoaded && stationCount > 0) {
     Serial.printf("[RADIO] Connecting to station 1: %s\n", stations[0].c_str());
-    audio.connecttohost(stations[0].c_str());
+    printHeapDiagnostics("Before startup audio.connecttohost");
+    bool audioConnected = audio.connecttohost(stations[0].c_str());
+    printHeapDiagnostics("After startup audio.connecttohost");
+    if (!audioConnected) {
+      diagnoseHttpsConnection(stations[0].c_str());
+    }
     applyAudioVolume("After stream connect");
   } else {
     Serial.println("[RADIO] Audio host connection skipped");
   }
+
 }
 
 void draw2()
@@ -810,7 +601,7 @@ gray=grays[16];
         for(int i=0;i<stationCount;i++)
         {
         if(i==chosen) sprite.setTextColor(TFT_GREEN,TFT_BLACK); else  sprite.setTextColor(TFT_DARKGREEN,TFT_BLACK);
-        sprite.drawString(stations[i].substring(0,20),10,26+(i*19),2);
+        sprite.drawString(stations[i].substring(0,20),10,23+(i*19),2);
         }
 
         sprite.setTextColor(grays[0],gray);
@@ -832,7 +623,7 @@ gray=grays[16];
           sprite.drawString(String(voltage),183,37,1); 
          
          sprite.setTextColor(grays[11],gray); 
-         sprite.drawString("BAMBI PROJECTS 2026",122,200,1); 
+         sprite.drawString("WINAMP RADIO",160,200,1);
 
         //graph
         
@@ -849,7 +640,7 @@ gray=grays[16];
         for(int i=0;i<3;i++)
         {
           sprite.fillRoundRect(160+(i*26),152,22,18,4,grays[5]);
-          sprite.drawString(letters[i],166+(i*26),154); 
+          sprite.drawString(letters[i],166+(i*26),154);
         }
 
    
@@ -875,7 +666,8 @@ void draw3()
      songposition--;
      if(songposition<-220) songposition=220;
      sprite2.fillSprite(TFT_BLACK);  
-     sprite2.drawString(songPlaying,songposition,5);  
+     const String titleText = diagnostics.displayMessage(songPlaying);
+     sprite2.drawString(titleText,songposition,5);
 
     uint16_t *buf2 = (uint16_t*)sprite2.getBuffer();
     int total2 = 230 * 16;

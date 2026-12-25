@@ -1,0 +1,16 @@
+[wifi]
+SSID_1= wifiap
+SSID_1_PASS= fakepass
+
+##this is a comment, should be ignored for processing but still saved with the config.txt
+[stations]
+station1_url= https://listen.radioking.com/radio/175279/stream/216784
+station2_url= http://sc6.radiocaroline.net:8040/stream
+station3_url= http://stream0.wfmu.org/freeform-high.aac
+station4_url= http://greece-media.monroe.edu/wgmc.mp3
+station5_url= https://audio.radio-banovina.hr:9998/;
+station6_url= https://discodiamond.radioca.st/autodj
+station7_url= https://ais-sa8.cdnstream1.com/3629_64.aac
+station8_url= https://onair.wfuv.org/onair-aacplus
+station9_url= http://stream0.wfmu.org/freeform-high.aac
+
