@@ -39,6 +39,66 @@ int stationNumberFromKey(const String &key) {
   return digits.toInt();
 }
 
+int stationNumberFromUrlNameKey(const String &key) {
+  // Expected key form: stationN_url_name, where N is a decimal number.
+  if (!key.startsWith("station") || !key.endsWith("_url_name")) {
+    return -1;
+  }
+
+  String digits = key.substring(7, key.length() - 9);
+  if (digits.length() == 0) {
+    return -1;
+  }
+
+  for (size_t i = 0; i < digits.length(); ++i) {
+    if (digits[i] < '0' || digits[i] > '9') {
+      return -1;
+    }
+  }
+
+  return digits.toInt();
+}
+
+int wifiSsidNumberFromKey(const String &key) {
+  // Expected key form: ssid_N, where N is a decimal number (not ssid_N_pass).
+  if (!key.startsWith("ssid_") || key.endsWith("_pass")) {
+    return -1;
+  }
+
+  String digits = key.substring(5);
+  if (digits.length() == 0) {
+    return -1;
+  }
+
+  for (size_t i = 0; i < digits.length(); ++i) {
+    if (digits[i] < '0' || digits[i] > '9') {
+      return -1;
+    }
+  }
+
+  return digits.toInt();
+}
+
+int wifiPasswordNumberFromKey(const String &key) {
+  // Expected key form: ssid_N_pass, where N is a decimal number.
+  if (!key.startsWith("ssid_") || !key.endsWith("_pass")) {
+    return -1;
+  }
+
+  String digits = key.substring(5, key.length() - 5);
+  if (digits.length() == 0) {
+    return -1;
+  }
+
+  for (size_t i = 0; i < digits.length(); ++i) {
+    if (digits[i] < '0' || digits[i] > '9') {
+      return -1;
+    }
+  }
+
+  return digits.toInt();
+}
+
 void stripUtf8Bom(String &value) {
   if (value.length() >= 3 &&
       (uint8_t)value[0] == 0xEF &&
@@ -55,9 +115,10 @@ bool IniParser::parse(const String &contents, RadioConfig &config, String &error
 
   bool wifiSectionSeen = false;
   bool stationsSectionSeen = false;
-  bool ssidSeen = false;
-  bool passwordSeen = false;
+  bool ssidSeen[MAX_WIFI_NETWORKS] = { false };
+  bool passwordSeen[MAX_WIFI_NETWORKS] = { false };
   bool stationSeen[MAX_STATIONS] = { false };
+  bool stationNameSeen[MAX_STATIONS] = { false };
   String section;
 
   size_t lineStart = 0;
@@ -115,20 +176,26 @@ bool IniParser::parse(const String &contents, RadioConfig &config, String &error
     }
 
     if (section == "wifi") {
-      if (key == "ssid_1") {
-        if (ssidSeen) {
-          error = "Duplicate SSID_1 entry";
+      int ssidNumber = wifiSsidNumberFromKey(key);
+      if (ssidNumber >= 1 && ssidNumber <= MAX_WIFI_NETWORKS) {
+        const uint8_t index = (uint8_t)(ssidNumber - 1);
+        if (ssidSeen[index]) {
+          error = "Duplicate SSID_" + String(ssidNumber) + " entry";
           return false;
         }
-        ssidSeen = true;
-        config.ssid = value;
-      } else if (key == "ssid_1_pass") {
-        if (passwordSeen) {
-          error = "Duplicate SSID_1_PASS entry";
-          return false;
+        ssidSeen[index] = true;
+        config.ssids[index] = value;
+      } else {
+        int passNumber = wifiPasswordNumberFromKey(key);
+        if (passNumber >= 1 && passNumber <= MAX_WIFI_NETWORKS) {
+          const uint8_t index = (uint8_t)(passNumber - 1);
+          if (passwordSeen[index]) {
+            error = "Duplicate SSID_" + String(passNumber) + "_PASS entry";
+            return false;
+          }
+          passwordSeen[index] = true;
+          config.passwords[index] = value;
         }
-        passwordSeen = true;
-        config.password = value;
       }
     } else if (section == "stations") {
       int stationNumber = stationNumberFromKey(key);
@@ -145,6 +212,17 @@ bool IniParser::parse(const String &contents, RadioConfig &config, String &error
         if (value.startsWith("https\\://")) value.replace("https\\://", "https://");
         if (value.startsWith("http\\://")) value.replace("http\\://", "http://");
         config.stations[index] = value;
+      } else {
+        int nameStationNumber = stationNumberFromUrlNameKey(key);
+        if (nameStationNumber >= 1 && nameStationNumber <= MAX_STATIONS) {
+          const uint8_t nameIndex = (uint8_t)(nameStationNumber - 1);
+          if (stationNameSeen[nameIndex]) {
+            error = "Duplicate station" + String(nameStationNumber) + "_url_name entry";
+            return false;
+          }
+          stationNameSeen[nameIndex] = true;
+          config.stationNames[nameIndex] = value;
+        }
       }
     }
   }
@@ -157,17 +235,43 @@ bool IniParser::parse(const String &contents, RadioConfig &config, String &error
     error = "Missing [stations] section";
     return false;
   }
-  if (!ssidSeen || config.ssid.length() == 0) {
-    error = "Missing or empty SSID_1";
+  config.wifiCount = 0;
+  for (uint8_t i = 0; i < MAX_WIFI_NETWORKS; ++i) {
+    if (!ssidSeen[i]) continue;
+    if (config.ssids[i].length() == 0) {
+      error = "Empty SSID_" + String(i + 1);
+      return false;
+    }
+    if (config.ssids[i].length() > 32) {
+      error = "SSID_" + String(i + 1) + " exceeds the 32-character Wi-Fi limit";
+      return false;
+    }
+    if (!passwordSeen[i] || config.passwords[i].length() == 0 || config.passwords[i].length() > 64) {
+      error = "SSID_" + String(i + 1) + "_PASS must contain 1..64 characters";
+      return false;
+    }
+    ++config.wifiCount;
+  }
+
+  if (config.wifiCount == 0) {
+    error = "No SSID_N entries found in [wifi]";
     return false;
   }
-  if (config.ssid.length() > 32) {
-    error = "SSID_1 exceeds the 32-character Wi-Fi limit";
-    return false;
+
+  // Compact Wi-Fi networks in numeric order. Gaps in numbering are allowed.
+  String compactedSsids[MAX_WIFI_NETWORKS];
+  String compactedPasswords[MAX_WIFI_NETWORKS];
+  uint8_t wifiOutputIndex = 0;
+  for (uint8_t i = 0; i < MAX_WIFI_NETWORKS; ++i) {
+    if (ssidSeen[i]) {
+      compactedSsids[wifiOutputIndex] = config.ssids[i];
+      compactedPasswords[wifiOutputIndex] = config.passwords[i];
+      ++wifiOutputIndex;
+    }
   }
-  if (!passwordSeen || config.password.length() == 0 || config.password.length() > 64) {
-    error = "SSID_1_PASS must contain 1..64 characters";
-    return false;
+  for (uint8_t i = 0; i < wifiOutputIndex; ++i) {
+    config.ssids[i] = compactedSsids[i];
+    config.passwords[i] = compactedPasswords[i];
   }
 
   config.stationCount = 0;
@@ -188,11 +292,19 @@ bool IniParser::parse(const String &contents, RadioConfig &config, String &error
 
   // Compact stations in numeric order. Gaps in station numbering are allowed.
   String compacted[MAX_STATIONS];
+  String compactedNames[MAX_STATIONS];
   uint8_t outputIndex = 0;
   for (uint8_t i = 0; i < MAX_STATIONS; ++i) {
-    if (stationSeen[i]) compacted[outputIndex++] = config.stations[i];
+    if (stationSeen[i]) {
+      compacted[outputIndex] = config.stations[i];
+      compactedNames[outputIndex] = config.stationNames[i];
+      ++outputIndex;
+    }
   }
-  for (uint8_t i = 0; i < outputIndex; ++i) config.stations[i] = compacted[i];
+  for (uint8_t i = 0; i < outputIndex; ++i) {
+    config.stations[i] = compacted[i];
+    config.stationNames[i] = compactedNames[i];
+  }
 
   return true;
 }

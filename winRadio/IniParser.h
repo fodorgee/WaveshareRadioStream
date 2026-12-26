@@ -7,10 +7,16 @@
 #define MAX_STATIONS 9
 #endif
 
+#ifndef MAX_WIFI_NETWORKS
+#define MAX_WIFI_NETWORKS 5
+#endif
+
 struct RadioConfig {
-  String ssid;
-  String password;
+  String ssids[MAX_WIFI_NETWORKS];
+  String passwords[MAX_WIFI_NETWORKS];
+  uint8_t wifiCount = 0;
   String stations[MAX_STATIONS];
+  String stationNames[MAX_STATIONS];
   uint8_t stationCount = 0;
 };
 

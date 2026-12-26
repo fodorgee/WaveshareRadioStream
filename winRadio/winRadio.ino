@@ -71,8 +71,9 @@ WiFiMulti wifiMulti;
 OneButton powerButton(POWER_BUTTON_PIN, true);
 OneButton stationButton(STATION_BUTTON_PIN, true);
 OneButton volumeButton(VOLUME_BUTTON_PIN, true);
-String ssid = "";
-String password = "";
+String ssids[MAX_WIFI_NETWORKS];
+String passwords[MAX_WIFI_NETWORKS];
+int wifiCount = 0;
 
 bool canDraw=0;
 int rssi=0;
@@ -98,6 +99,7 @@ unsigned short light;
 int g[14]={0};  //graph
 
 String stations[MAX_STATIONS];
+String stationNames[MAX_STATIONS];
 int stationCount = 0;
 bool configLoaded = false;
 
@@ -475,14 +477,27 @@ void setup() {
   RadioConfig bootConfig;
   configLoaded = ConfigManager::loadAtBoot(bootConfig, clk, cmd, d0, d1, d2, d3);
   if (configLoaded) {
-    ssid = bootConfig.ssid;
-    password = bootConfig.password;
+    wifiCount = bootConfig.wifiCount;
+    for (int i = 0; i < MAX_WIFI_NETWORKS; ++i) {
+      if (i < wifiCount) {
+        ssids[i] = bootConfig.ssids[i];
+        passwords[i] = bootConfig.passwords[i];
+      } else {
+        ssids[i] = "";
+        passwords[i] = "";
+      }
+    }
     stationCount = bootConfig.stationCount;
     for (int i = 0; i < MAX_STATIONS; ++i) {
-      if (i < stationCount) stations[i] = bootConfig.stations[i];
-      else stations[i] = "";
+      if (i < stationCount) {
+        stations[i] = bootConfig.stations[i];
+        stationNames[i] = bootConfig.stationNames[i];
+      } else {
+        stations[i] = "";
+        stationNames[i] = "";
+      }
     }
-    Serial.printf("[CFG] Loaded INI configuration: %u station(s)\n", stationCount);
+    Serial.printf("[CFG] Loaded INI configuration: %d wifi network(s), %u station(s)\n", wifiCount, stationCount);
   } else {
     Serial.println("[CFG] Startup will continue without WiFi/audio stream");
     gfx->setTextColor(RGB565_RED);
@@ -500,8 +515,10 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   if (configLoaded) {
-    Serial.println("[WIFI] Adding configured access point");
-    wifiMulti.addAP(ssid.c_str(), password.c_str());
+    Serial.printf("[WIFI] Adding %d configured access point(s)\n", wifiCount);
+    for (int i = 0; i < wifiCount; ++i) {
+      wifiMulti.addAP(ssids[i].c_str(), passwords[i].c_str());
+    }
     wifiMulti.run();
     if (WiFi.status() != WL_CONNECTED) {
       Serial.println("[WIFI] First connection attempt failed, retrying");
@@ -601,7 +618,8 @@ gray=grays[16];
         for(int i=0;i<stationCount;i++)
         {
         if(i==chosen) sprite.setTextColor(TFT_GREEN,TFT_BLACK); else  sprite.setTextColor(TFT_DARKGREEN,TFT_BLACK);
-        sprite.drawString(stations[i].substring(0,20),10,23+(i*19),2);
+        String stationLabel = stationNames[i].length() > 0 ? stationNames[i] : stations[i];
+        sprite.drawString(stationLabel.substring(0,20),10,23+(i*19),2);
         }
 
         sprite.setTextColor(grays[0],gray);
@@ -623,7 +641,7 @@ gray=grays[16];
           sprite.drawString(String(voltage),183,37,1); 
          
          sprite.setTextColor(grays[11],gray); 
-         sprite.drawString("WINAMP RADIO",160,200,1);
+         sprite.drawString("WINAMP RADIO",160,200,1); 
 
         //graph
         
@@ -640,7 +658,7 @@ gray=grays[16];
         for(int i=0;i<3;i++)
         {
           sprite.fillRoundRect(160+(i*26),152,22,18,4,grays[5]);
-          sprite.drawString(letters[i],166+(i*26),154);
+          sprite.drawString(letters[i],166+(i*26),154); 
         }
 
    
@@ -667,7 +685,7 @@ void draw3()
      if(songposition<-220) songposition=220;
      sprite2.fillSprite(TFT_BLACK);  
      const String titleText = diagnostics.displayMessage(songPlaying);
-     sprite2.drawString(titleText,songposition,5);
+     sprite2.drawString(titleText,songposition,5);  
 
     uint16_t *buf2 = (uint16_t*)sprite2.getBuffer();
     int total2 = 230 * 16;
