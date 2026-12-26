@@ -14,6 +14,12 @@ public:
   static bool internalConfigExists();
   static bool readInternalConfig(String &contents);
   static bool copySdConfigToInternal();
+
+  // Atomically replaces config.txt on the internal FFat partition with
+  // `contents` (temp-file + backup + rename, same crash-safety as
+  // copySdConfigToInternal). Used to redact plaintext Wi-Fi passwords out of
+  // the on-disk file after they've been moved into NVS.
+  static bool writeInternalConfig(const String &contents);
   static void endInternal();
   static bool internalMounted();
 };

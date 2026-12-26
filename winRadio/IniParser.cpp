@@ -194,7 +194,16 @@ bool IniParser::parse(const String &contents, RadioConfig &config, String &error
             return false;
           }
           passwordSeen[index] = true;
-          config.passwords[index] = value;
+          if (value.equalsIgnoreCase(WIFI_PASSWORD_BLANK_TOKEN)) {
+            config.passwordState[index] = WifiPasswordState::BLANK;
+            config.passwords[index] = "";
+          } else if (value.equalsIgnoreCase(WIFI_PASSWORD_STORED_TOKEN)) {
+            config.passwordState[index] = WifiPasswordState::STORED;
+            config.passwords[index] = "";
+          } else {
+            config.passwordState[index] = WifiPasswordState::PLAINTEXT;
+            config.passwords[index] = value;
+          }
         }
       }
     } else if (section == "stations") {
@@ -235,43 +244,58 @@ bool IniParser::parse(const String &contents, RadioConfig &config, String &error
     error = "Missing [stations] section";
     return false;
   }
+  bool wifiIncluded[MAX_WIFI_NETWORKS] = { false };
   config.wifiCount = 0;
   for (uint8_t i = 0; i < MAX_WIFI_NETWORKS; ++i) {
     if (!ssidSeen[i]) continue;
     if (config.ssids[i].length() == 0) {
-      error = "Empty SSID_" + String(i + 1);
-      return false;
+      // Present in the file but left blank: an unused slot, not an error.
+      continue;
     }
     if (config.ssids[i].length() > 32) {
       error = "SSID_" + String(i + 1) + " exceeds the 32-character Wi-Fi limit";
       return false;
     }
-    if (!passwordSeen[i] || config.passwords[i].length() == 0 || config.passwords[i].length() > 64) {
-      error = "SSID_" + String(i + 1) + "_PASS must contain 1..64 characters";
+    if (!passwordSeen[i]) {
+      error = "SSID_" + String(i + 1) + "_PASS is missing (use " WIFI_PASSWORD_BLANK_TOKEN ", " WIFI_PASSWORD_STORED_TOKEN ", or a password)";
       return false;
     }
+    if (config.passwordState[i] == WifiPasswordState::PLAINTEXT &&
+        (config.passwords[i].length() == 0 || config.passwords[i].length() > 64)) {
+      error = "SSID_" + String(i + 1) + "_PASS must contain 1..64 characters, or use " WIFI_PASSWORD_BLANK_TOKEN "/" WIFI_PASSWORD_STORED_TOKEN;
+      return false;
+    }
+
+    wifiIncluded[i] = true;
     ++config.wifiCount;
   }
 
   if (config.wifiCount == 0) {
-    error = "No SSID_N entries found in [wifi]";
+    error = "No usable SSID_N entries found in [wifi]";
     return false;
   }
 
-  // Compact Wi-Fi networks in numeric order. Gaps in numbering are allowed.
+  // Compact Wi-Fi networks in numeric order, remembering each slot's original
+  // file number so a later rewrite step can target the exact ssid_N_pass line.
+  // Gaps in numbering are allowed.
   String compactedSsids[MAX_WIFI_NETWORKS];
   String compactedPasswords[MAX_WIFI_NETWORKS];
+  WifiPasswordState compactedStates[MAX_WIFI_NETWORKS];
+  uint8_t compactedFileNumbers[MAX_WIFI_NETWORKS];
   uint8_t wifiOutputIndex = 0;
   for (uint8_t i = 0; i < MAX_WIFI_NETWORKS; ++i) {
-    if (ssidSeen[i]) {
-      compactedSsids[wifiOutputIndex] = config.ssids[i];
-      compactedPasswords[wifiOutputIndex] = config.passwords[i];
-      ++wifiOutputIndex;
-    }
+    if (!wifiIncluded[i]) continue;
+    compactedSsids[wifiOutputIndex] = config.ssids[i];
+    compactedPasswords[wifiOutputIndex] = config.passwords[i];
+    compactedStates[wifiOutputIndex] = config.passwordState[i];
+    compactedFileNumbers[wifiOutputIndex] = i + 1;
+    ++wifiOutputIndex;
   }
   for (uint8_t i = 0; i < wifiOutputIndex; ++i) {
     config.ssids[i] = compactedSsids[i];
     config.passwords[i] = compactedPasswords[i];
+    config.passwordState[i] = compactedStates[i];
+    config.wifiFileNumber[i] = compactedFileNumbers[i];
   }
 
   config.stationCount = 0;
@@ -307,4 +331,50 @@ bool IniParser::parse(const String &contents, RadioConfig &config, String &error
   }
 
   return true;
+}
+
+void IniParser::redactWifiPasswords(const String &contents, const bool *shouldReplace, const String &token, String &outContents) {
+  outContents = "";
+  outContents.reserve(contents.length() + 16);
+
+  String section;
+  size_t lineStart = 0;
+  while (lineStart <= contents.length()) {
+    int newline = contents.indexOf('\n', lineStart);
+    size_t lineEnd = (newline < 0) ? contents.length() : (size_t)newline;
+    String line = contents.substring(lineStart, lineEnd);
+    lineStart = (newline < 0) ? contents.length() + 1 : lineEnd + 1;
+
+    bool hasCr = line.endsWith("\r");
+    String body = line;
+    if (hasCr) body.remove(body.length() - 1);
+
+    String trimmedBody = body;
+    trimmedBody.trim();
+
+    bool replaced = false;
+
+    if (trimmedBody.length() > 0 && trimmedBody[0] == '[' && trimmedBody.endsWith("]")) {
+      section = lowerCopy(trimmedBody.substring(1, trimmedBody.length() - 1));
+      section.trim();
+    } else if (section == "wifi" && trimmedBody.length() > 0 &&
+               trimmedBody[0] != '#' && trimmedBody[0] != ';') {
+      int equals = body.indexOf('=');
+      if (equals > 0) {
+        String key = lowerCopy(body.substring(0, equals));
+        key.trim();
+        int passNumber = wifiPasswordNumberFromKey(key);
+        if (passNumber >= 1 && passNumber <= MAX_WIFI_NETWORKS && shouldReplace[passNumber]) {
+          outContents += body.substring(0, equals + 1);
+          outContents += " ";
+          outContents += token;
+          replaced = true;
+        }
+      }
+    }
+
+    if (!replaced) outContents += body;
+    if (hasCr) outContents += "\r";
+    if (newline >= 0) outContents += "\n";
+  }
 }

@@ -165,6 +165,57 @@ bool StorageManager::copySdConfigToInternal() {
   return filesMatch("/config.txt", CONFIG_PATH);
 }
 
+bool StorageManager::writeInternalConfig(const String &contents) {
+  if (!fatMounted) return false;
+  if (contents.length() == 0 || contents.length() > MAX_CONFIG_BYTES) return false;
+
+  if (FFat.exists(TEMP_PATH) && !FFat.remove(TEMP_PATH)) return false;
+
+  File target = FFat.open(TEMP_PATH, FILE_WRITE);
+  if (!target || target.isDirectory()) {
+    if (target) target.close();
+    if (FFat.exists(TEMP_PATH)) FFat.remove(TEMP_PATH);
+    return false;
+  }
+
+  const size_t written = target.print(contents);
+  target.flush();
+  target.close();
+
+  String verifyText;
+  if (written != contents.length() || !readTextFile(FFat, TEMP_PATH, verifyText) || verifyText != contents) {
+    FFat.remove(TEMP_PATH);
+    return false;
+  }
+
+  // Recover an interrupted previous replacement if its backup is the only copy.
+  if (FFat.exists(BACKUP_PATH) && !FFat.exists(CONFIG_PATH)) {
+    if (!FFat.rename(BACKUP_PATH, CONFIG_PATH)) return false;
+  }
+
+  if (FFat.exists(BACKUP_PATH) && !FFat.remove(BACKUP_PATH)) {
+    FFat.remove(TEMP_PATH);
+    return false;
+  }
+
+  const bool hadOldConfig = FFat.exists(CONFIG_PATH);
+  if (hadOldConfig && !FFat.rename(CONFIG_PATH, BACKUP_PATH)) {
+    FFat.remove(TEMP_PATH);
+    return false;
+  }
+
+  if (!FFat.rename(TEMP_PATH, CONFIG_PATH)) {
+    if (hadOldConfig) FFat.rename(BACKUP_PATH, CONFIG_PATH);
+    if (FFat.exists(TEMP_PATH)) FFat.remove(TEMP_PATH);
+    return false;
+  }
+
+  if (hadOldConfig && FFat.exists(BACKUP_PATH)) FFat.remove(BACKUP_PATH);
+
+  String finalText;
+  return readTextFile(FFat, CONFIG_PATH, finalText) && finalText == contents;
+}
+
 void StorageManager::endInternal() {
   if (fatMounted) FFat.end();
   fatMounted = false;

@@ -9,8 +9,12 @@ SSID_4= wifiap4
 SSID_4_PASS= password4
 SSID_5= wifiap5
 SSID_5_PASS= password5
-
+## wifi section notes:
+## <stored> means the SSID is active and has a password.  The password has been stored off of the usb accessable partition.
+## <blank> means the SSID is active does not have a password, meaning that network is unencrypted.
+## empty field means that spot SSID/SSID password are not allocated.
 ##this is a comment, should be ignored for processing but still saved with the config.txt
+
 [stations]
 station1_url= https://listen.radioking.com/radio/175279/stream/216784
 station1_url_name= RadioKing.com
@@ -33,4 +37,4 @@ station9_url_name= WFMU also
 
 #[remote_cfg]
 #use_remote_cfg=yes
-#station_list= https://someurl.com/somefile.txt
+#station_list= https://pastebin.com/raw/prprXFGm

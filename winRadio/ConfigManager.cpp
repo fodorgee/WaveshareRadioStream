@@ -1,5 +1,6 @@
 #include "ConfigManager.h"
 #include "StorageManager.h"
+#include "WifiSecrets.h"
 
 namespace {
 enum FileState {
@@ -13,6 +14,53 @@ FileState validateFile(bool exists, bool readable, const String &contents, Radio
   if (!readable) return FILE_MALFORMED;
   String error;
   return IniParser::parse(contents, config, error) ? FILE_VALID : FILE_MALFORMED;
+}
+
+// Moves any plaintext Wi-Fi passwords out of the in-memory config into NVS,
+// resolves any <stored> markers back into usable plaintext for this boot, and
+// rewrites only the affected ssid_N_pass lines in the on-disk copy so no
+// plaintext password is ever left exposed through the USB-exposed FFat volume.
+void reconcileWifiSecrets(RadioConfig &config, const String &rawText) {
+  bool shouldRedact[MAX_WIFI_NETWORKS + 1] = { false };
+  bool anyRedaction = false;
+
+  for (uint8_t i = 0; i < config.wifiCount; ++i) {
+    const uint8_t fileNumber = config.wifiFileNumber[i];
+
+    switch (config.passwordState[i]) {
+      case WifiPasswordState::PLAINTEXT:
+        if (WifiSecrets::save(fileNumber, config.ssids[i], config.passwords[i])) {
+          shouldRedact[fileNumber] = true;
+          anyRedaction = true;
+        } else {
+          diagnostics.setTemporary("Could not store Wi-Fi password for SSID_" + String(fileNumber), 10000);
+        }
+        break;
+
+      case WifiPasswordState::STORED: {
+        String storedPassword;
+        if (WifiSecrets::load(fileNumber, config.ssids[i], storedPassword)) {
+          config.passwords[i] = storedPassword;
+        } else {
+          config.passwords[i] = "";
+          diagnostics.setTemporary("Stored Wi-Fi password missing or stale for SSID_" + String(fileNumber), 10000);
+        }
+        break;
+      }
+
+      case WifiPasswordState::BLANK:
+        WifiSecrets::clear(fileNumber);
+        break;
+    }
+  }
+
+  if (anyRedaction) {
+    String sanitizedText;
+    IniParser::redactWifiPasswords(rawText, shouldRedact, WIFI_PASSWORD_STORED_TOKEN, sanitizedText);
+    if (!StorageManager::writeInternalConfig(sanitizedText)) {
+      diagnostics.setTemporary("Could not sanitize stored Wi-Fi passwords on disk", 10000);
+    }
+  }
 }
 }
 
@@ -36,6 +84,8 @@ bool ConfigManager::loadAtBoot(RadioConfig &config, int clk, int cmd, int d0, in
   const FileState internalState = validateFile(internalExists, internalReadable, internalText, internalConfig);
 
   bool loaded = false;
+  bool haveAuthoritativeInternalText = false;
+  String authoritativeInternalText;
 
   // A valid SD file always wins and is copied byte-for-byte to internal FFat.
   if (sdState == FILE_VALID) {
@@ -52,6 +102,8 @@ bool ConfigManager::loadAtBoot(RadioConfig &config, int clk, int cmd, int d0, in
         if (StorageManager::readInternalConfig(copiedText) &&
             IniParser::parse(copiedText, copiedConfig, copiedError)) {
           config = copiedConfig;
+          authoritativeInternalText = copiedText;
+          haveAuthoritativeInternalText = true;
         } else {
           diagnostics.setFatal("Internal config copy could not be revalidated");
         }
@@ -64,6 +116,8 @@ bool ConfigManager::loadAtBoot(RadioConfig &config, int clk, int cmd, int d0, in
   } else if (internalState == FILE_VALID) {
     config = internalConfig;
     loaded = true;
+    authoritativeInternalText = internalText;
+    haveAuthoritativeInternalText = true;
 
     if (sdFound && sdState == FILE_MISSING) {
       diagnostics.setTemporary("SDcard found but missing config.txt. Using internal config.txt", 10000);
@@ -86,6 +140,10 @@ bool ConfigManager::loadAtBoot(RadioConfig &config, int clk, int cmd, int d0, in
         : "SDcard found, improper config.txt. Please initialize.";
     }
     diagnostics.setFatal(fatalMessage);
+  }
+
+  if (loaded && haveAuthoritativeInternalText && internalReady) {
+    reconcileWifiSecrets(config, authoritativeInternalText);
   }
 
   StorageManager::endSd();
