@@ -1,0 +1,40 @@
+[wifi]
+SSID_1= wifiap1
+SSID_1_PASS= password1
+SSID_2= wifiap2
+SSID_2_PASS= password2
+SSID_3= wifiap3
+SSID_3_PASS= password3
+SSID_4= wifiap4
+SSID_4_PASS= password4
+SSID_5= wifiap5
+SSID_5_PASS= password5
+## wifi section notes:
+## <stored> means the SSID is active and has a password.  The password has been stored off of the usb accessable partition.
+## <blank> means the SSID is active does not have a password, meaning that network is unencrypted.
+## empty field means that spot SSID/SSID password are not allocated.
+##this is a comment, should be ignored for processing but still saved with the config.txt
+
+[stations]
+station1_url= https://listen.radioking.com/radio/175279/stream/216784
+station1_url_name= RadioKing.com
+station2_url= http://sc6.radiocaroline.net:8040/stream
+station2_url_name= Caroline 648 AM
+station3_url= http://stream0.wfmu.org/freeform-high.aac
+station3_url_name= WFMU 91.1FM
+station4_url= http://greece-media.monroe.edu/wgmc.mp3
+station4_url_name= Jazz 90.1FM
+station5_url= https://audio.radio-banovina.hr:9998/;
+station5_url_name= Banovina
+station6_url= https://discodiamond.radioca.st/autodj
+station6_url_name= Disco Diamond
+station7_url= https://ais-sa8.cdnstream1.com/3629_64.aac
+station7_url_name= WBGO
+station8_url= https://onair.wfuv.org/onair-aacplus
+station8_url_name= WFUV
+station9_url= http://stream0.wfmu.org/freeform-high.aac
+station9_url_name= WFMU also
+
+#[remote_cfg]
+#use_remote_cfg=yes
+#station_list= https://pastebin.com/raw/prprXFGm

@@ -11,47 +11,54 @@ Web radio firmware for the Waveshare ESP32-S3 Touch LCD 1.54 board. The device s
 - Loads radio stations from `config.txt` on the SD card.
 - Supports up to 8 saved stations.
 - Saves the last volume setting inside the ESP32, so it is restored after power-on.
-- Stores the Wi-Fi password inside the ESP32 after first setup, then clears it from the SD card.
+- Reads Wi-Fi credentials and station URLs from an INI-style `config.txt` at boot.
+- Copies a valid SD-card configuration byte-for-byte into internal flash storage.
+- Exposes the internal `ffat` partition as USB mass storage after boot.
 - Supports battery use with the board's hardware PWR button.
 
-### SD Card Setup
+### Configuration Setup
 
-Create a file named `config.txt` in the root of the SD card.
+Create `config.txt` in the root directory of the SD card. The format is INI-style:
 
-The file format is:
+```ini
+[wifi]
+SSID_1=goodssid1
+SSID_1_PASS=password1
 
-```text
-YourWiFiSSID
-YourWiFiPassword
-https://first-radio-stream-url
-https://second-radio-stream-url
-https://third-radio-stream-url
+## Comments and blank lines are retained in the original file.
+[stations]
+station1_url=https://first-radio-stream-url
+station2_url=https://second-radio-stream-url
+station3_url=https://third-radio-stream-url
+station4_url=https://fourth-radio-stream-url
+station5_url=https://fifth-radio-stream-url
+station6_url=https://sixth-radio-stream-url
+station7_url=https://seventh-radio-stream-url
+station8_url=https://eighth-radio-stream-url
 ```
 
-Line meaning:
+Rules:
 
-1. Wi-Fi SSID.
-2. Wi-Fi password.
-3. First radio stream URL.
-4. More radio stream URLs, one per line.
+- `[wifi]` must contain `SSID_1` and `SSID_1_PASS`.
+- `[stations]` must contain at least one `stationN_url` entry, where N is 1 through 8.
+- URLs must use `http://` or `https://` and must not contain whitespace.
+- Blank lines and full-line `#` or `;` comments are ignored while parsing.
+- Unknown sections and keys are ignored by the parser.
+- The original file is copied byte-for-byte; comments, blank lines, unknown keys, and line endings are not rewritten.
+- The existing station limit remains 8.
 
-Notes:
+### Boot-Time Configuration Selection
 
-- Maximum number of stations: 8.
-- Extra station lines are ignored.
-- Empty station lines are ignored.
-- Wi-Fi passwords from 1 to 64 characters are supported.
-- On first successful startup, the ESP32 saves the Wi-Fi password internally and clears only the second line of `config.txt`.
-- After that, the file should look like this, with line 2 intentionally empty:
+The firmware reads `config.txt` once during boot:
 
-```text
-YourWiFiSSID
+1. If an SD card contains a valid INI configuration, that exact file is copied to the internal `ffat` filesystem and used for startup.
+2. If the SD card is absent, its file is missing, or its file is malformed, a valid internal `/config.txt` is used instead.
+3. If neither source contains a valid configuration, a diagnostic is shown in the song-title bar.
+4. SD fallback warnings are shown for 10 seconds. Fatal configuration errors remain visible.
 
-https://first-radio-stream-url
-https://second-radio-stream-url
-```
+The firmware loads the parsed settings into RAM and then unmounts FFat before enabling USB MSC. The computer can then edit the internal USB drive while the radio is running. Changes to `config.txt` are not read or applied until the next reboot. Safely eject the USB drive before disconnecting it or rebooting the radio.
 
-You can search for web radio stream URLs at [fmstream.org](https://fmstream.org/).
+The firmware does not automatically format the `ffat` partition if it cannot mount it. This protects existing data. If the internal drive has never been formatted, format it from the host computer first, then reboot with a valid SD-card configuration so the firmware can copy `config.txt` into it.
 
 ### Button Guide
 
@@ -79,6 +86,11 @@ To shut down, long press the PWR button. The firmware saves the current volume, 
 
 ```text
 winRadio.ino        Main Arduino sketch
+ConfigManager.*     Boot-time SD/internal configuration selection
+IniParser.*         INI parser and validation
+StorageManager.*    SD_MMC and FFat file operations
+Diagnostics.*       Song-title-bar diagnostics and timeout handling
+UsbStorage.*        TinyUSB CDC + wear-levelled FFat MSC
 es8311.cpp/.h       Local ES8311 audio codec driver
 es8311_reg.h        ES8311 register definitions
 NotoSansBold15.h    Display font
@@ -98,6 +110,15 @@ Compile example:
 arduino-cli compile --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB" .
 ```
 
+Arduino IDE USB settings for this composite build:
+
+- USB Mode: **USB-OTG (TinyUSB)**
+- USB CDC On Boot: **Disabled**
+- USB MSC On Boot: **Disabled**
+- USB DFU On Boot: **Disabled**
+- Keep the existing 16 MB / 3 MB app / FFat partition scheme.
+
+
 ### Main Features
 
 - SD card configuration through `SD_MMC`.
@@ -107,7 +128,8 @@ arduino-cli compile --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=ap
 - ES8311 codec initialization through the local driver.
 - Button handling through `OneButton`.
 - Persistent volume storage through ESP32 `Preferences`.
-- Wi-Fi password import and secure local storage through ESP32 `Preferences`.
+- Boot-time INI configuration selection and byte-for-byte SD-to-FFat copy.
+- USB CDC + USB MSC composite device; the internal FFat partition is exposed through wear levelling.
 - Battery hold control through GPIO2 / `BAT_EN_PIN`.
 
 ### Key Pin Assignments
@@ -126,15 +148,11 @@ arduino-cli compile --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=ap
 
 ### Configuration Behavior
 
-At startup, the firmware mounts the SD card and reads `/config.txt`.
+Configuration is parsed only once during `setup()`. The firmware never rereads `config.txt` while running. `ConfigManager` unmounts FFat after loading/copying the configuration; `UsbStorage` then mounts the same partition through the wear-levelling API for USB MSC. The host and firmware therefore do not access the FAT filesystem simultaneously.
 
-- SSID is always read from line 1 of the SD card.
-- If line 2 contains a password, the password is used, saved to ESP32 NVS, verified, and then line 2 is cleared.
-- If line 2 is empty, the password is loaded from ESP32 NVS.
-- If saving the password fails, the SD card password line is left untouched.
-- Station URLs are read from line 3 onward, with a maximum of 8 stations.
+The `ffat` partition is expected to exist in the selected partition scheme (the supplied partition probe found a partition named `ffat`). Formatting is deliberately not automatic: `FFat.begin(false, ...)` is used to avoid erasing existing user data if mounting fails.
 
-The sketch prints serial diagnostics for SD mounting, config parsing, Wi-Fi status, station loading, volume persistence, and power handling. The Wi-Fi password itself is not printed.
+The USB MSC callback uses the wear-levelling logical sector size and performs read/modify/erase/write for partial host writes. This is necessary because wear-levelling writes require the affected logical sector to be erased first.
 
 ### Power Handling
 
