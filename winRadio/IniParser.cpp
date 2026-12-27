@@ -233,6 +233,14 @@ bool IniParser::parse(const String &contents, RadioConfig &config, String &error
           config.stationNames[nameIndex] = value;
         }
       }
+    } else if (section == "remote_cfg") {
+      if (key == "use_remote_cfg") {
+        config.useRemoteCfg = value.equalsIgnoreCase("yes") ||
+                               value.equalsIgnoreCase("true") ||
+                               value == "1";
+      } else if (key == "remote_station_list") {
+        config.remoteStationListUrl = value;
+      }
     }
   }
 
@@ -377,4 +385,88 @@ void IniParser::redactWifiPasswords(const String &contents, const bool *shouldRe
     if (hasCr) outContents += "\r";
     if (newline >= 0) outContents += "\n";
   }
+}
+
+bool IniParser::parseRemoteStations(const String &contents, String stations[MAX_STATIONS], String stationNames[MAX_STATIONS], uint8_t &stationCount, String &error) {
+  error = "";
+
+  bool stationSeen[MAX_STATIONS] = { false };
+  bool stationNameSeen[MAX_STATIONS] = { false };
+  String rawStations[MAX_STATIONS];
+  String rawStationNames[MAX_STATIONS];
+
+  size_t lineStart = 0;
+  unsigned int lineNumber = 0;
+  while (lineStart <= contents.length()) {
+    int newline = contents.indexOf('\n', lineStart);
+    size_t lineEnd = (newline < 0) ? contents.length() : (size_t)newline;
+
+    String line = contents.substring(lineStart, lineEnd);
+    ++lineNumber;
+    if (line.endsWith("\r")) line.remove(line.length() - 1);
+    if (lineNumber == 1) stripUtf8Bom(line);
+
+    line.trim();
+    lineStart = (newline < 0) ? contents.length() + 1 : lineEnd + 1;
+
+    // Ignore blank lines, comments, and section headers entirely -- this
+    // parser doesn't care what section (if any) a line sits under, only
+    // whether the key itself looks like station#_url / station#_url_name.
+    if (line.length() == 0 || line.startsWith("#") || line.startsWith(";") || line[0] == '[') {
+      continue;
+    }
+
+    int equals = line.indexOf('=');
+    if (equals <= 0) continue;  // not a key=value line; skip rather than fail
+
+    String key = lowerCopy(line.substring(0, equals));
+    String value = line.substring(equals + 1);
+    key.trim();
+    value.trim();
+    if (key.length() == 0) continue;
+
+    int stationNumber = stationNumberFromKey(key);
+    if (stationNumber >= 1 && stationNumber <= MAX_STATIONS) {
+      const uint8_t index = (uint8_t)(stationNumber - 1);
+      if (stationSeen[index]) continue;  // duplicate: keep the first, skip rather than fail
+
+      if (value.startsWith("https\\://")) value.replace("https\\://", "https://");
+      if (value.startsWith("http\\://")) value.replace("http\\://", "http://");
+      if (!startsWithHttpUrl(value) || containsWhitespace(value)) {
+        continue;  // invalid URL: skip this entry rather than fail the whole list
+      }
+
+      stationSeen[index] = true;
+      rawStations[index] = value;
+      continue;
+    }
+
+    int nameStationNumber = stationNumberFromUrlNameKey(key);
+    if (nameStationNumber >= 1 && nameStationNumber <= MAX_STATIONS) {
+      const uint8_t nameIndex = (uint8_t)(nameStationNumber - 1);
+      if (stationNameSeen[nameIndex]) continue;
+      stationNameSeen[nameIndex] = true;
+      rawStationNames[nameIndex] = value;
+      continue;
+    }
+
+    // Anything else (ssid_N, use_remote_cfg, unrelated keys, ...) is ignored.
+  }
+
+  // Compact in numeric order, same as the local-file parser, so gaps in the
+  // remote list's numbering don't leave holes in the resulting playlist.
+  stationCount = 0;
+  for (uint8_t i = 0; i < MAX_STATIONS; ++i) {
+    if (!stationSeen[i] || rawStations[i].length() == 0) continue;
+    stations[stationCount] = rawStations[i];
+    stationNames[stationCount] = rawStationNames[i];
+    ++stationCount;
+  }
+
+  if (stationCount == 0) {
+    error = "No usable station#_url entries found in remote list";
+    return false;
+  }
+
+  return true;
 }

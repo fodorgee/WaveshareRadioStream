@@ -35,6 +35,8 @@ struct RadioConfig {
   String stations[MAX_STATIONS];
   String stationNames[MAX_STATIONS];
   uint8_t stationCount = 0;
+  bool useRemoteCfg = false;
+  String remoteStationListUrl;
 };
 
 class IniParser {
@@ -49,4 +51,13 @@ public:
   // key casing, line endings -- is preserved untouched. shouldReplace must
   // have MAX_WIFI_NETWORKS + 1 entries; index 0 is unused.
   static void redactWifiPasswords(const String &contents, const bool *shouldReplace, const String &token, String &outContents);
+
+  // Lenient, best-effort extraction of station#_url / station#_url_name
+  // entries from an arbitrary document (e.g. a remote station list fetched
+  // over HTTP). Unlike parse(), this ignores section headers, comments, and
+  // any unrelated content rather than requiring a well-formed [stations]
+  // section; a malformed or duplicate individual line is skipped rather than
+  // failing the whole document. Returns false only if zero usable stations
+  // were found, with a reason in error.
+  static bool parseRemoteStations(const String &contents, String stations[MAX_STATIONS], String stationNames[MAX_STATIONS], uint8_t &stationCount, String &error);
 };

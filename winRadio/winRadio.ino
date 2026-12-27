@@ -14,6 +14,7 @@
 #include "ConfigManager.h"
 #include "Diagnostics.h"
 #include "UsbStorage.h"
+#include "RemoteStationList.h"
 #include <USB.h>
 #include <USBMSC.h>
 #include <esp_heap_caps.h>
@@ -460,9 +461,9 @@ void setup() {
 
   sprite.setColorDepth(16);     // RGB565
   sprite.setPsram(true);  // move the gfx stuff to PSRAM
-  sprite.createSprite(240, 240);
+  sprite.createSprite(240, 240); 
   sprite2.setPsram(true);  // move the gfx stuff to PSRAM
-  sprite2.createSprite(230, 16);
+  sprite2.createSprite(230, 16); 
   
   sprite.loadFont(NotoSansBold15);
 
@@ -528,6 +529,33 @@ void setup() {
     Serial.printf("[WIFI] Status: %d\n", WiFi.status());
   } else {
     Serial.println("[WIFI] Skipped because configuration is not loaded");
+  }
+
+  // Optionally replace the local [stations] list with one fetched from
+  // remote_station_list. The local stations loaded above remain in place as
+  // the fallback for any failure here -- nothing further to do on failure
+  // beyond reporting it.
+  if (configLoaded && bootConfig.useRemoteCfg) {
+    if (WiFi.status() == WL_CONNECTED) {
+      String remoteStations[MAX_STATIONS];
+      String remoteStationNames[MAX_STATIONS];
+      uint8_t remoteStationCount = 0;
+      String remoteError;
+      if (RemoteStationList::fetch(bootConfig.remoteStationListUrl, remoteStations, remoteStationNames, remoteStationCount, remoteError)) {
+        stationCount = remoteStationCount;
+        for (int i = 0; i < MAX_STATIONS; ++i) {
+          stations[i] = (i < stationCount) ? remoteStations[i] : "";
+          stationNames[i] = (i < stationCount) ? remoteStationNames[i] : "";
+        }
+        Serial.printf("[REMOTE] Loaded %d station(s) from remote list\n", stationCount);
+      } else {
+        diagnostics.setTemporary("Remote station list failed: " + remoteError, 10000);
+        Serial.printf("[REMOTE] %s; using local station list\n", remoteError.c_str());
+      }
+    } else {
+      diagnostics.setTemporary("Remote station list skipped: Wi-Fi not connected", 10000);
+      Serial.println("[REMOTE] Skipped: Wi-Fi not connected; using local station list");
+    }
   }
 
   audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT, I2S_MCLK);
